@@ -1,0 +1,64 @@
+# IDE and editor state
+.vs/
+.idea/
+.vscode/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# Build, dependency, test, and scratch output
+**/bin/
+**/obj/
+**/node_modules/
+**/__pycache__/
+TestResults/
+artifacts/
+work/
+bin/
+obj/
+venv/
+.venv/
+*.dll
+*.pdb
+*.lib
+*.exp
+*.ilk
+*.idb
+*.obj
+*.cache
+*.tmp
+*.temp
+*.log
+*.bak
+*.swp
+Thumbs.db
+.DS_Store
+
+# z-BGM audio binaries stay local; keep index.json
+/z-BGM/**/*.mp3
+/z-BGM/**/*.ogg
+/z-BGM/**/*.wav
+/z-BGM/**/*.flac
+/z-BGM/**/*.opus
+/z-BGM/**/*.tmp
+
+# Local video exports & heavy binaries
+/z-剧本与视频导出/**/*.mp4
+/z-剧本与视频导出/**/cover.jpg
+/z-剧本与视频导出/**/cover-4x3.jpg
+/z-剧本与视频导出/**/clips.txt
+/z-剧本与视频导出/**/render-report.json
+/z-剧本与视频导出/**/bilibili-publish.json
+/z-剧本与视频导出/**/.render-parts/
+/z-剧本与视频导出/**/_frames/
+/z-剧本与视频导出/**/_chk/
+
+# NomosBattle build & runtime outputs
+/b-code-求解器/build/
+/b-code-对战宿主/dist/
+/b-code-对战宿主/web-dist/
+/b-code-对战宿主/runtime/
+
+# Local GIS source junction
+/b-Data/

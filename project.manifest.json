@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 1,
+  "template": {
+    "isTemplate": false,
+    "source": "0000-001-AIReady",
+    "strictValidationArgument": "-Instantiation"
+  },
+  "project": {
+    "id": "2026-053",
+    "name": "NomosBattle",
+    "title": "Nomos 对战视频生成与导演工作流",
+    "kind": [
+      "video",
+      "simulation",
+      "workflow"
+    ],
+    "status": "active"
+  },
+  "paths": {
+    "activeRoots": [
+      "b-Office",
+      "b-Data",
+      "b-code-求解器",
+      "b-code-对战视频",
+      "b-code-对战宿主",
+      "z-BGM",
+      "z-MapLab账号",
+      "z-剧本与视频导出"
+    ],
+    "localOnlyRoots": [
+      "b-Data",
+      "z-BGM",
+      "z-剧本与视频导出"
+    ],
+    "sourceRoots": [
+      "b-code-求解器",
+      "b-code-对战视频",
+      "b-code-对战宿主"
+    ],
+    "generatedRoots": [
+      "b-code-求解器/build",
+      "b-code-对战宿主/dist",
+      "b-code-对战宿主/web-dist",
+      "b-code-对战宿主/runtime",
+      "b-code-对战视频/host/__pycache__",
+      "node_modules"
+    ],
+    "archiveRoots": [
+      "z-MapLab账号"
+    ],
+    "allowedRootDirectoryPrefixes": [
+      "a-",
+      "b-",
+      "z-"
+    ]
+  },
+  "documents": {
+    "conventions": "b-Office/现行约定.md",
+    "topics": "b-Office/国家对战架空剧本选题库.md"
+  },
+  "commands": {
+    "buildField": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\b-code-求解器\\Build-Field.ps1",
+    "buildCudaSolver": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\b-code-求解器\\Build-Cuda.ps1",
+    "build": "npm run build",
+    "check": "npm run check",
+    "test": "npm test",
+    "testSettlement": "python b-code-对战视频/host/Test-Settlement.py",
+    "verify": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\b-code-对战宿主\\Verify.ps1",
+    "run": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\b-code-对战宿主\\Run-Web.ps1",
+    "start": "npm run start",
+    "stop": "npm run stop",
+    "status": "npm run status",
+    "export": "npm run export -- --duration 10",
+    "compile": "npm run compile -- --script <path-to-.nomos>",
+    "validateScript": "npm run validate:script -- --script <path-to-.nomos>",
+    "prepareTerritory": "npm run prepare:territory -- --script <semantic.nomos>",
+    "migrateTerritory": "npm run migrate:territory -- --script <legacy.nomos> --output <new.nomos.json>",
+    "bilibiliLogin": "npm run bilibili -- login",
+    "bilibiliPublish": "npm run bilibili -- publish --folder <export-folder> [--submit]",
+    "mcpServer": "npm run mcp"
+  },
+  "externalDependencies": [
+    {
+      "name": "2026-052-NomosCore (b-code-内核 / b-code-底座服务 / b-code-图引擎)",
+      "purpose": "提供核心 GIS 空间底座、全部 10 场数据集驱动与 WebGL2 地图渲染引擎，不在此仓重复拷贝"
+    },
+    {
+      "name": "2026-050-NomosData (b-Data Junction)",
+      "purpose": "通过根目录 b-Data Junction 挂载全量高精度地形、经济、水系、交通与历史政区城市数据"
+    },
+    {
+      "name": "NVIDIA CUDA Toolkit + Visual Studio C++ Build Tools",
+      "purpose": "编译 b-code-求解器 CUDA 战线迭代核心与 C++17 战场阻力场原语"
+    },
+    {
+      "name": "Node.js 24 + TypeScript 5.9.3 + esbuild 0.25.12 + Playwright 1.56.1",
+      "purpose": "对战导演宿主、离线帧捕获与并发导出管线"
+    },
+    {
+      "name": "FFmpeg + ffprobe",
+      "purpose": "离线 H.264 MP4 编码、音频混音与视频封帧校验"
+    },
+    {
+      "name": "Python 3 + numpy + scipy + shapely >= 2.1",
+      "purpose": "三步停战仲裁（省界/县界/单县切割）与多边形布尔几何计算"
+    }
+  ],
+  "contextExclusions": [
+    "**/node_modules/**",
+    "**/__pycache__/**",
+    "b-code-求解器/build/**",
+    "b-code-对战宿主/dist/**",
+    "b-code-对战宿主/web-dist/**",
+    "b-code-对战宿主/runtime/**",
+    "b-Data/**",
+    "z-BGM/**",
+    "z-剧本与视频导出/**"
+  ]
+}

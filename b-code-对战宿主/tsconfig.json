@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/**/*.ts",
+    "contracts/**/*.ts",
+    "../b-code-对战视频/contracts/**/*.ts",
+    "../b-code-对战视频/host/**/*.ts"
+  ]
+}

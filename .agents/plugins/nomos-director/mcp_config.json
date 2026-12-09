@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "nomos": {
+      "command": "node",
+      "args": [
+        "b-code-对战宿主/dist/mcp.js"
+      ]
+    }
+  }
+}

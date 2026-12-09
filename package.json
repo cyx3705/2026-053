@@ -1,0 +1,38 @@
+{
+  "name": "@nomos/battle",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "playwright": "1.56.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node b-code-对战宿主/build.mjs",
+    "build:field": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\b-code-求解器\\Build-Field.ps1",
+    "build:cuda": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\b-code-求解器\\Build-Cuda.ps1",
+    "check": "tsc -p b-code-对战宿主/tsconfig.json && tsc -p b-code-对战宿主/tsconfig.ui.json && tsc -p b-code-对战宿主/tsconfig.viewer.json",
+    "start": "node b-code-对战宿主/dist/cli.js start",
+    "stop": "node b-code-对战宿主/dist/cli.js stop",
+    "status": "node b-code-对战宿主/dist/cli.js status",
+    "export": "node b-code-对战宿主/dist/cli.js export",
+    "compile": "node b-code-对战宿主/dist/cli.js compile",
+    "validate:script": "node b-code-对战宿主/dist/cli.js validate:script",
+    "prepare:territory": "node b-code-对战宿主/dist/cli.js prepare:territory",
+    "migrate:territory": "node b-code-对战宿主/dist/cli.js migrate:territory",
+    "bilibili": "node b-code-对战宿主/dist/cli.js bilibili",
+    "mcp": "node b-code-对战宿主/dist/mcp.js",
+    "module:dev": "node b-code-对战宿主/dev-cli.mjs",
+    "test:settlement": "python b-code-对战视频/host/Test-Settlement.py",
+    "test:architecture": "node --test b-code-对战宿主/tests/architecture.test.mjs",
+    "test": "node --test b-code-对战宿主/tests/*.test.mjs",
+    "verify": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\b-code-对战宿主\\Verify.ps1"
+  }
+}

@@ -1,0 +1,3 @@
+#liveLink[hidden]{display:none}
+#liveLink[aria-pressed=true] {color:var(--active-fg);background:var(--active-bg)}
+#clock {white-space:nowrap;font-variant-numeric:tabular-nums}

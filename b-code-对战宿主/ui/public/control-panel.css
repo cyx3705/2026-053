@@ -1,0 +1,180 @@
+/* Theme 01: 皇家地理学会 · 铜版地图册 (Archival Atlas) */
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{color:var(--ink);font:14px var(--font-editorial);background:transparent;display:flex;flex-direction:column}
+button,input,select,textarea{font:inherit;color:inherit}
+button{
+  cursor:pointer;
+  border:1px solid var(--line);
+  border-radius:var(--surface-radius);
+  background:var(--paper-tile);
+  color:var(--ink);
+  padding:8px 11px;
+  text-align:left;
+  transition:background .14s ease,border-color .14s ease,color .14s ease;
+}
+button:hover:not(:disabled){background:var(--paper-sub);border-color:var(--accent)}
+button:disabled,input:disabled,select:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{
+  outline:2px solid var(--accent);
+  outline-offset:2px;
+}
+
+.panel-top{
+  display:flex;
+  align-items:center;
+  flex:none;
+  border-bottom:1px solid var(--line);
+  padding:8px 12px 6px;
+  cursor:move;
+  touch-action:none;
+  user-select:none;
+}
+#tabs{
+  flex:1;
+  min-width:0;
+  display:flex;
+  gap:2px;
+  border:0;
+  padding:0 4px;
+  flex-wrap:nowrap;
+  overflow-x:auto;
+  scrollbar-width:thin;
+}
+#tabs button{
+  position:relative;
+  font-size:13.5px;
+  white-space:nowrap;
+  border:0;
+  border-radius:0;
+  padding:8px 11px 9px;
+  background:transparent;
+  color:var(--muted);
+}
+#tabs button:hover:not([aria-selected=true]){color:var(--ink);background:transparent}
+#tabs button[aria-selected=true]{
+  background:transparent;
+  color:var(--ink);
+  font-weight:600;
+  border-color:transparent;
+}
+#tabs button[aria-selected=true]::after{
+  content:'';
+  position:absolute;
+  left:8px;
+  right:8px;
+  bottom:0;
+  height:2px;
+  background:var(--ink);
+  box-shadow:0 -2px 0 var(--paper),0 -3px 0 var(--accent);
+}
+#panelClose{
+  flex:none;
+  border:0;
+  background:transparent;
+  font-size:22px;
+  width:32px;
+  height:32px;
+  padding:0;
+  text-align:center;
+  margin-left:8px;
+  border-radius:var(--surface-radius);
+}
+#panelClose:hover{background:rgba(32,38,35,.07)}
+
+#connection{font-size:11px;color:var(--muted);padding:7px 20px;flex:none;letter-spacing:.4px;border-bottom:1px solid rgba(32,38,35,.12)}
+#pages{padding:12px 20px 26px;overflow:auto;flex:1;min-height:0;scrollbar-width:thin}
+h1{font:24px var(--font-editorial);font-weight:400;margin:0 0 8px;color:var(--ink)}
+h2{font-size:14px;font-weight:600;letter-spacing:.8px;margin:0 0 12px;color:var(--ink);border-bottom:1px solid rgba(32,38,35,.12);padding-bottom:6px}
+p{font-size:13.5px;line-height:1.78;color:var(--muted);margin:7px 0}
+section.card{
+  padding:16px;
+  margin:12px 0;
+  border:1px solid var(--line);
+  border-top:2px solid var(--ink);
+  background:rgba(250,247,240,.58);
+  border-radius:var(--surface-radius);
+}
+.row{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0}
+.row button{flex:1 1 auto}
+.fields{display:grid;grid-template-columns:1fr;gap:12px}
+.field{display:flex;flex-direction:column;gap:7px;min-width:0}
+.field.check{flex-direction:row;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0}
+.field.check input{width:16px;height:16px;accent-color:var(--ink)}
+.field .label{display:flex;justify-content:space-between;gap:8px;font-size:12.5px}
+.field output{font:11.5px var(--font-editorial);font-variant-numeric:tabular-nums;color:var(--accent);white-space:nowrap}
+.field input[type=range]{width:100%;margin:5px 0;accent-color:var(--accent)}
+.field select,.field input[type=number],.field input[type=text],.field textarea{
+  width:100%;
+  padding:8px;
+  background:var(--paper-tile);
+  border:1px solid var(--line);
+  border-radius:var(--surface-radius);
+  min-width:0;
+  font:inherit;
+  color:var(--ink);
+}
+.field small{font-size:11px;color:var(--muted);line-height:1.6}
+.status{font-size:13px;line-height:1.75;color:var(--muted);white-space:pre-line;overflow-wrap:anywhere}
+.muted{color:var(--muted)}
+.lead{letter-spacing:1.8px;font-size:10px;color:var(--accent);text-transform:uppercase}
+.shortcuts button{font-size:13px}
+.directory-filters{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.directory-filters select{max-width:100%;padding:5px 8px;background:var(--paper-tile);border:1px solid var(--line)}
+.directory-filters label{display:flex;align-items:center;gap:5px}
+.command-directory{width:100%;table-layout:fixed;border-collapse:collapse;font-size:13px}
+.command-directory th,.command-directory td{padding:8px 5px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+.command-directory thead th{border-bottom:2px solid var(--ink)}
+.command-directory thead th:not(:first-child),.command-directory .channel{width:3.2em;text-align:center}
+.command-directory th[scope=rowgroup]{color:var(--accent);background:var(--paper-sub);padding:6px}
+.command-directory small{display:block;color:var(--muted)}
+.command-directory strong+small{display:inline;margin-left:.6em}
+.command-directory small.available{color:var(--ink)}
+.command-directory p{margin:2px 0;line-height:1.5}
+.command-directory summary{overflow-wrap:anywhere;cursor:pointer;color:var(--accent)}
+.command-directory pre{font-family:monospace}
+.command-directory [hidden]{display:none}
+.timeline{display:block}
+.timeline .value-bar{width:100%}
+.timeline input{flex:1;min-width:0;accent-color:var(--accent)}
+.timeline output{font:11.5px var(--font-editorial);font-variant-numeric:tabular-nums;color:var(--accent)}
+.wide{width:100%}
+.data-list{display:grid;grid-template-columns:minmax(90px,1fr) minmax(0,1.5fr);gap:9px 12px;margin:0;font-size:13.5px}
+.data-list dt{color:var(--muted)}
+.data-list dd{margin:0;text-align:right;font-family:var(--font-editorial);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;color:var(--ink)}
+.phase{position:relative;margin:8px 0}
+.phase img{display:block;width:100%;height:110px;border-radius:var(--surface-radius);border:1px solid var(--line)}
+.phase i{position:absolute;width:8px;height:8px;border:1.5px solid var(--paper);box-shadow:0 0 0 1px var(--ink);border-radius:50%;transform:translate(-50%,-50%);display:none}
+.palette{height:7px;border-radius:1px;margin:10px 0}
+.table{border-collapse:collapse;width:100%;font-size:12px}
+.table td,.table th{padding:7px;border-bottom:1px solid var(--line);text-align:right}
+.table td:first-child,.table th:first-child{text-align:left}
+pre{font:11.5px/1.7 var(--font-editorial);white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;background:var(--paper-tile);border:1px solid var(--line);padding:12px;border-radius:var(--surface-radius)}
+a{color:var(--accent);text-underline-offset:3px}
+.file{font-size:13px;display:block;margin-top:13px}
+.file input{display:block;max-width:100%;margin-top:7px}
+.control-widget .choice{font-size:13.5px}
+.document-choices{display:flex;flex-wrap:wrap;gap:7px}
+#notice{
+  position:absolute;
+  bottom:12px;
+  left:16px;
+  right:16px;
+  padding:11px 14px;
+  border:1px solid var(--seal);
+  background:#f8ece8;
+  color:var(--seal);
+  border-radius:var(--surface-radius);
+  font-size:12.5px;
+  box-shadow:0 6px 18px rgba(18,22,20,.2);
+  max-height:110px;
+  overflow:auto;
+}
+[hidden]{display:none!important}
+@media(max-width:440px){
+  .fields{grid-template-columns:1fr}
+  .panel-top{padding:6px 8px}
+  #tabs button{padding:7px 8px;font-size:12px}
+  #pages{padding:8px 12px 20px}
+  section.card{padding:13px}
+}

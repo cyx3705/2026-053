@@ -1,0 +1,1 @@
+export const BATTLE_INTRO_DURATION=6.8;
