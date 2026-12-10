@@ -1,5 +1,5 @@
 import {COUNTRY_ALIASES,ISO_COUNTRY_META} from '../../b-code-对战宿主/src/country-names.js';
-import {cityAttackOrder,countryColorChronicle,CITY_EVENT_WINDOW_SECONDS,DIRECTOR_ROUND_SECONDS,MAX_CITY_EVENT_GAP_SECONDS,MAX_CITY_EVENTS_PER_WINDOW,MIN_AI_CITY_TARGETS,type CountryColorInput} from '../contracts/director.js';
+import {cityAttackOrder,countryColorChronicle,DIRECTOR_ROUND_SECONDS,MAX_CITY_ADVANCE_GAP_SECONDS,MIN_AI_CITY_TARGETS,MIN_AI_ROUND_EVENTS,type CountryColorInput} from '../contracts/director.js';
 import {allianceChanges,applyAllianceChanges,closedDraft,finishedFactionTransition,finishedTreaty,inSettlementTheater,type WarFactions,settlementEnd,settlementSubject,statusQuoPreview,type AreaSelection,type ArbitrationCandidate,type ArbitrationCommand,type ArbitrationCountyListResult,type ArbitrationState,type ParcelEdit,type FactionSide,type FactionTransition,type Settlement} from '../contracts/settlement.js';
 import {launchRenderBrowser,type Browser,type Page} from '../../b-code-对战宿主/src/render-browser.js';
 import {randomUUID} from 'node:crypto';
@@ -12,12 +12,14 @@ import type {CountryDirectoryEntry} from '../../../2026-052-NomosCore/b-code-底
 import {useKnownFrozenBorders} from '../contracts/territory-replay.js';
 import {withFrozenDraft} from './arbitration.js';
 import {
- allianceMarkerSpec,confirmedDraftMarker,countryMarkerPlacement,declarationMarkerPlacement,
+ allianceMarkerSpec,confirmedDraftMarker,countryMarkerPlacement,
  BATTLE_MAP_MARKER_KINDS,
  COUNTRY_ZH_NAMES,
  EVENT_DISPLAY_SECONDS,
  REFERENCE_GRID_CELL_METRES,
  SITUATION_DISPLAY_SECONDS,
+ collectChronicleEvents,
+ collectUnifiedBattleEvents,
  computeEncirclementJudgmentMetres,
  computePointPressurePhysics,
  createEmptyBattleScript,
@@ -34,6 +36,7 @@ import {
  formatSituationStatement,
  hasModelEventText,
  isAutoEventFiller,
+ isCityAttackOrder,
  isUnaffiliatedArrowOrder,
  isSituationActiveAt,
  parseBattleScript,
@@ -41,6 +44,7 @@ import {
  resolveEventMarkerKind,
  resolveMapMarkerOption,
  resolveTimelineClock,
+ scheduleBattleEventDisplays,
  scriptFactions,
  sortBattleScript,
  viewerSettingsToDefaults,
@@ -182,6 +186,57 @@ function assertModelEventContent(title:unknown,text:unknown):{title:string;text:
   throw Error('事件标题与说明不能同时留空或使用「战线推进 / 口袋合围 / 战局纪要」等自动占位词；请填写具体事件标题或说明。');
  }
  return{title:t,text:s};
+}
+
+function scheduleCityAdvanceStarts(roundStart:number,delays:readonly (number|undefined)[],orders:readonly BattleOrderEntry[]){
+ const roundEnd=roundStart+DIRECTOR_ROUND_SECONDS;
+ const maxGap=MAX_CITY_ADVANCE_GAP_SECONDS;
+ const fixedStarts=[roundEnd];
+ let previous:number|undefined;
+ for(const order of orders){
+  if(!isCityAttackOrder(order)||order.time>=roundEnd)continue;
+  if(order.time<roundStart)previous=Math.max(previous??order.time,order.time);
+  else fixedStarts.push(order.time);
+ }
+ const openCount=delays.filter(delay=>delay===undefined).length;
+ for(const delay of delays)if(delay!==undefined)fixedStarts.push(roundStart+delay);
+ fixedStarts.sort((a,b)=>a-b);
+ let cursor=previous===undefined?roundStart:Math.max(previous,roundStart-maxGap);
+ const automatic:number[]=[];
+ let firstMissing:{from:number;to:number;latest:number}|undefined;
+ for(const next of fixedStarts){
+  while(next-cursor>maxGap+1e-6){
+   const start=cursor+maxGap;
+   if(automatic.length===openCount){
+    firstMissing={
+     from:Number((cursor-roundStart).toFixed(2)),
+     to:Number((next-roundStart).toFixed(2)),
+     latest:Number((start-roundStart).toFixed(2)),
+    };
+   }
+   automatic.push(start);
+   cursor=start;
+  }
+  cursor=next;
+ }
+ if(firstMissing){
+  const {from,to,latest}=firstMissing;
+  const missingCount=automatic.length-openCount;
+  throw Error(`城市推进空窗超过 ${maxGap} 秒：轮内 ${from} 至 ${to} 秒之间需要新的推进，下一座最迟在轮内 ${latest} 秒开始。保留现有时间点时，至少还需补 ${missingCount} 条推进指令，也可调整已填时间。`);
+ }
+ const starts=[roundStart,...fixedStarts,...automatic].sort((a,b)=>a-b);
+ while(automatic.length<openCount){
+  let widest=1;
+  for(let i=2;i<starts.length;i++){
+   if(starts[i]-starts[i-1]>starts[widest]-starts[widest-1])widest=i;
+  }
+  const start=(starts[widest-1]+starts[widest])*0.5;
+  starts.splice(widest,0,start);
+  automatic.push(start);
+ }
+ automatic.sort((a,b)=>a-b);
+ let autoIndex=0;
+ return delays.map(delay=>delay===undefined?automatic[autoIndex++]:roundStart+delay);
 }
 
 function assertNoZeroEventGap(situations:BattleSituationEntry[],fromTime:number,toTime:number,allowZeroEvents=false){
@@ -330,7 +385,7 @@ function computeBattleGuidance(tel:BattleTelemetry,_duration:number):BattleGuida
    '使用 nomos_attack_city 进攻战区内的城市。推进分阶段执行，地图显示当前阶段的阵营箭头，攻占目标后停止。',
    '仅需在 commands 或 pressures 中填写本轮需要施压的 R*/B*/ER*/EB* 锚点，未提及的锚点默认 0（不推进）；也可填 0 显式确认不动。',
    '战线施压（commands / pressures）只做推演、不再自动生成「战线推进 / 口袋合围」等默认字样；地图烘焙字样只能由模型通过 commands[].event、events 或 nomos_write_situation 主动指定具体战况短句。',
-   '一次城市进攻推进20秒。至少填写三座不同城市，每座可用 delaySeconds 指定本轮内的开始秒数，省略时立即下令。',
+   `一次城市进攻推进 ${DIRECTOR_ROUND_SECONDS} 秒。至少 ${MIN_AI_CITY_TARGETS} 座不同城市和 ${MIN_AI_ROUND_EVENTS} 条开始显示的事件。城市可只推进，delaySeconds 可指定开始秒数，省略时自动排期；两次城市推进启动之间最多 ${MAX_CITY_ADVANCE_GAP_SECONDS} 秒。`,
    '每条连续战线（及孤立起义口袋）按自身跨度独立缩放推进尺度与作用半径：小口袋维持精细小尺度，大跨度主战线自动放大；支持直接对远端孤立口袋传入 world 坐标与 side 发起 push / pincer 扩张。'
   ]
  };
@@ -1138,9 +1193,9 @@ function rosterCountryId(country:string){
      throw Error('大事记需要有效的 kind 和 title');
     if(params.atTime!==undefined&&!Number.isFinite(params.atTime))throw Error('大事记时刻须为有限数字');
     const t=params.atTime!==undefined?Math.max(0,params.atTime):baseTel.time;
-    const opt=params.mapMarker!==undefined
-     ?resolveMapMarkerOption(params.mapMarker,params.kind==='war_decl'?'war_decl':params.kind==='treaty'?'peace':params.kind==='annex'?'surrender':params.kind==='split'?'coup':params.kind==='switch'?'twist':'mobilize')
-     :null;
+    const declaration=params.kind==='war_decl';
+    const markerOption=params.mapMarker??(declaration&&!params.marker?true:undefined);
+    const opt=resolveMapMarkerOption(markerOption,declaration?'war_decl':params.kind==='treaty'?'peace':params.kind==='annex'?'surrender':params.kind==='split'?'coup':params.kind==='switch'?'twist':'mobilize');
     const validMarker=opt?.marker??(params.marker&&BATTLE_MAP_MARKER_KINDS.includes(params.marker)?params.marker:undefined);
     const resolveOptPt=(raw:unknown):Point|undefined=>{
      if(raw===undefined)return undefined;
@@ -1149,8 +1204,11 @@ function rosterCountryId(country:string){
      }
      return this.resolveCoord(raw as CoordInput,baseTel);
     };
-    const country=opt?.country??params.countries?.[0];
-    const targetCountry=opt?.targetCountry??params.countries?.[1];
+    const side=params.side??(declaration?'red':undefined);
+    const sourceSide=side==='blue'?'blue':'red';
+    const targetSide=sourceSide==='red'?'blue':'red';
+    const country=opt?.country??params.countries?.[0]??(declaration?baseTel.factions?.[sourceSide][0]:undefined);
+    const targetCountry=opt?.targetCountry??params.countries?.[1]??(declaration?baseTel.factions?.[targetSide][0]:undefined);
     const countries=params.countries?.length?params.countries:validMarker==='war_decl'
      ?[country,targetCountry].filter((id):id is string=>Boolean(id)):[];
     const anchors=validMarker?await this.countryMarkerAnchors(page,[country,targetCountry].filter((id):id is string=>Boolean(id))):{};
@@ -1167,7 +1225,7 @@ function rosterCountryId(country:string){
      title:opt?.title||params.title,
      ...(params.text?{text:params.text}:{}),
      ...(params.badge?{badge:params.badge}:{}),
-     ...(params.side?{side:params.side}:{}),
+     ...(side?{side}:{}),
      ...(countries.length?{countries:[...countries]}:{}),
      ...(validMarker?{marker:validMarker}:{}),
      ...(pt?{point:pt}:{}),
@@ -1700,9 +1758,7 @@ function rosterCountryId(country:string){
  }
 
  private computeTerminatorSunLon(sunBounds:Bounds):number{
-  // Place the evening terminator just east (right) of all warring countries so night stays strictly to their right
-  // while the theater gets dramatic low-angle golden-hour relief shadows. The offline export runs the same
-  // formula from the script's own bounds, so a live session can never leave a different sun behind.
+  // Keep the live map legible by putting the evening terminator beyond the theater.
   return terminatorSunLon(sunBounds);
  }
 
@@ -2046,11 +2102,9 @@ function rosterCountryId(country:string){
   includeIntro?:boolean;
   daylight?:boolean;
   sunLon?:number;
-  situation?:DirectorEventInput;
-  events?:DirectorEventInput[];
+  events?:Array<Omit<ChronicleInput,'kind'|'overlay'|'includeImage'>&{kind?:BattleChronicleKind}>;
   music?:MusicCueInput|MusicCueInput[];
   camera?:CameraInput;
-  mapMarker?:MapMarkerOption;
   overlay?:boolean;
   includeImage?:boolean;
  }){
@@ -2099,7 +2153,7 @@ function rosterCountryId(country:string){
     includeIntro:params.includeIntro??true
    },{temperatureMin:0,...persisted.dynamics});
    let maxSeq=Math.max(this.seq,musicSeqBox.n);
-   for(const arr of [script.orders,script.situations,script.dynamicsChanges,script.cameras,script.music||[]]){
+   for(const arr of [script.orders,script.situations,script.dynamicsChanges,script.cameras,script.music||[],script.chronicles||[]]){
     for(const item of arr){const m=/-(\d+)$/.exec(item.id||'');if(m)maxSeq=Math.max(maxSeq,Number(m[1]));}
    }
    this.seq=maxSeq;
@@ -2137,52 +2191,16 @@ function rosterCountryId(country:string){
    const openingFrame={...this.frameConfig(params.overlay??false),renderSurface:params.includeImage===true};
    telemetry=await page.evaluate(async({kf,c})=>await(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.setCamera(kf,c),{kf:camKf,c:openingFrame});
 
-   const initialInputs:DirectorEventInput[]=[];
-   if(params.situation)initialInputs.push(params.situation);
-   if(params.events?.length)initialInputs.push(...params.events);
-   if(initialInputs.length){
-    const inPeacetime=telemetry.participants.length<2;
-    const fallbackPt:Point=inPeacetime&&telemetry.camera
-     ?[Math.round(telemetry.camera.x),Math.round(telemetry.camera.y)]
-     :[Math.round((telemetry.sceneBounds[0]+telemetry.sceneBounds[2])*0.5),Math.round((telemetry.sceneBounds[1]+telemetry.sceneBounds[3])*0.5)];
-    const sideCursors={red:0,blue:0,neutral:0};
-    for(const raw of initialInputs){
-     this.assertNoManualEventPoint(raw);
-     const sideKey:BattleEventSide=raw.side==='red'||raw.side==='blue'?raw.side:'neutral';
-     const pool=sideKey==='neutral'
-      ?telemetry.anchors
-      :telemetry.anchors.filter(a=>a.side===sideKey);
-     const candidates=pool.length?pool:telemetry.anchors;
-     const idx=sideCursors[sideKey]++;
-     const chosen=candidates.length?candidates[Math.floor((idx*candidates.length+Math.floor(candidates.length/2))/Math.max(1,candidates.length))%candidates.length]?.world:undefined;
-     const entry=this.situationEntry(raw,telemetry,()=>'sit-'+(++this.seq),{
-      time:0,point:chosen??fallbackPt
-     });
-     upsertById(script.situations,entry);
+   if(params.events?.length){
+    const chronicles=script.chronicles??=[];
+    for(const event of params.events){
+     const entry=await this.chronicleEntry(page,telemetry,{
+      ...event,kind:event.kind??'custom',atTime:event.atTime??0
+     },()=>'evt-'+(++this.seq));
+     upsertById(chronicles,entry);
     }
     sortBattleScript(script);
-    telemetry=await page.evaluate(async({s,c})=>await(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.writeSituation(s,c),{s:script.situations,c:openingFrame});
-   }
-   if(params.mapMarker!==false&&telemetry.participants.length>=2&&!script.chronicles?.some(event=>event.kind==='war_decl'&&event.time<=1)){
-    const activeF=telemetry.factions??{red:[telemetry.participants[0]],blue:[telemetry.participants[1]]};
-    const rNames=activeF.red.map(id=>this.countryDisplayName(id)).join('·');
-    const bNames=activeF.blue.map(id=>this.countryDisplayName(id)).join('·');
-    const countries=[...activeF.red,...activeF.blue];
-    const anchors=await this.countryMarkerAnchors(page,countries);
-    const anchor=(id:string)=>anchors[id]??this.resolveCountryAnchor(id,telemetry);
-    const placement=declarationMarkerPlacement(activeF.red.map(anchor),activeF.blue.map(anchor));
-    telemetry=(await this.emitOnMapMarker(page,openingFrame,telemetry,{
-     id:'auto-war-decl',
-     time:0.2,
-     kind:'war_decl',
-     defaultMarker:'war_decl',
-     defaultTitle:`${rNames}向${bNames}宣战`,
-     defaultPoint:placement.point??this.resolveCountryAnchor(undefined,telemetry),
-     defaultTo:placement.to,origins:placement.origins,targets:placement.targets,
-     side:'red',
-     countries,
-     option:params.mapMarker??true
-    }))??telemetry;
+    telemetry=await page.evaluate(async({e,c})=>await(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.writeChronicle(e,c),{e:chronicles,c:openingFrame});
    }
 
    this.telemetry=telemetry;
@@ -2330,7 +2348,7 @@ function rosterCountryId(country:string){
    city:string;
    pickedWorld?:Point;
    side?:'red'|'blue';
-   title:string;
+   title?:string;
    text?:string;
    delaySeconds?:number;
   }>;
@@ -2352,51 +2370,23 @@ function rosterCountryId(country:string){
     throw Error('当前为战前和平阶段（尚未开战），请先通过 nomos_switch_faction(action="assign", red, blue) 宣布开战后再进攻城市。');
    }
 
-   let implicitEventCount=0;
    const scheduled=params.attacks.map(atk=>{
     if(!atk||typeof atk.city!=='string'||!atk.city.trim())throw Error('attacks[].city 不能为空');
     if(atk.pickedWorld!==undefined&&(!Array.isArray(atk.pickedWorld)||atk.pickedWorld.length!==2||
      !atk.pickedWorld.every(n=>Number.isFinite(n)&&Math.abs(n)<=2.1e7)))throw Error('无效的城市位置');
-    assertModelEventContent(atk.title,atk.text);
-    const delay=atk.delaySeconds??0;
-    if(!Number.isFinite(delay)||delay<0||delay>=DIRECTOR_ROUND_SECONDS)throw Error('delaySeconds 是轮内开始秒数，须大于等于 0、小于 20');
-    const eventOffset=atk.delaySeconds===undefined?defaultRoundEventOffset(implicitEventCount++):delay;
-    return {atk,delay,eventOffset};
+    const hasEvent=Boolean(atk.title?.trim()||atk.text?.trim());
+    if(hasEvent)assertModelEventContent(atk.title,atk.text);
+    const delay=atk.delaySeconds;
+    if(delay!==undefined&&(!Number.isFinite(delay)||delay<0||delay>=DIRECTOR_ROUND_SECONDS))throw Error('delaySeconds 是轮内开始秒数，须大于等于 0、小于 20');
+    return {atk,delay,hasEvent};
    });
-   const byEventTime=scheduled.slice().sort((a,b)=>a.eventOffset-b.eventOffset);
-   for(let last=MAX_CITY_EVENTS_PER_WINDOW;last<byEventTime.length;last++){
-    const first=last-MAX_CITY_EVENTS_PER_WINDOW;
-    if(byEventTime[last].eventOffset-byEventTime[first].eventOffset>=CITY_EVENT_WINDOW_SECONDS-1e-6)continue;
-    const crowded=byEventTime.slice(first,last+1)
-     .map(({atk,eventOffset})=>`${atk.city.trim()}（+${Number(eventOffset.toFixed(2))}秒）`).join('、');
-    throw Error(`战报时间过于集中：任意连续 ${CITY_EVENT_WINDOW_SECONDS} 秒最多开始 ${MAX_CITY_EVENTS_PER_WINDOW} 个战报。本轮冲突：${crowded}。请用 delaySeconds 错开开始时间后重试。`);
-   }
-   if(minimumTargets>=MIN_AI_CITY_TARGETS){
-    const roundEnd=Math.min(t+DIRECTOR_ROUND_SECONDS,baseTel.duration);
-    const eventTimes=byEventTime.map(({eventOffset})=>t+eventOffset).filter(time=>time<=roundEnd);
-    let lastBeforeRound:number|undefined;
-    for(const {time} of [...this.script.situations,...(this.script.chronicles??[])]){
-     if(time<t)lastBeforeRound=Math.max(lastBeforeRound??time,time);
-     else if(time<=roundEnd)eventTimes.push(time);
-    }
-    eventTimes.push(roundEnd);
-    eventTimes.sort((a,b)=>a-b);
-    let previous=lastBeforeRound===undefined?t:Math.max(t-MAX_CITY_EVENT_GAP_SECONDS,lastBeforeRound);
-    for(const time of eventTimes){
-     if(time-previous>MAX_CITY_EVENT_GAP_SECONDS+1e-6){
-      const from=Number((Math.max(t,previous)-t).toFixed(2));
-      const to=Number((time-t).toFixed(2));
-      const available=Number((previous+MAX_CITY_EVENT_GAP_SECONDS-t).toFixed(2));
-      const earliestToCloseGap=Number(Math.max(0,time-MAX_CITY_EVENT_GAP_SECONDS-t).toFixed(2));
-      const hint=earliestToCloseGap<=available
-       ?`可在轮内 +${earliestToCloseGap} 至 +${available} 秒之间插入战报`
-       :`请从轮内 +${available} 秒或更早开始补充战报`;
-      throw Error(`战报空档超限：相邻事件最多间隔 ${MAX_CITY_EVENT_GAP_SECONDS} 秒。轮内 +${from} 至 +${to} 秒有空档，${hint}。`);
-     }
-     previous=time;
-    }
-   }
-
+   const enforceRound=minimumTargets===MIN_AI_CITY_TARGETS;
+   const timingOrder=scheduled.map(({delay,hasEvent},index)=>({delay,hasEvent,index}));
+   if(enforceRound)timingOrder.sort((a,b)=>Number(b.hasEvent)-Number(a.hasEvent));
+   const delays=timingOrder.map(({delay})=>delay);
+   const times=enforceRound?scheduleCityAdvanceStarts(t,delays,this.script.orders):delays.map(delay=>t+(delay??0));
+   const startTimes:number[]=[];
+   timingOrder.forEach(({index},i)=>{startTimes[index]=times[i];});
    const page=await this.ensureSession();
    let localSeq=this.seq;
    const resolvedEntries:BattleOrderEntry[]=[];
@@ -2404,21 +2394,21 @@ function rosterCountryId(country:string){
    const targetCities=new Set<string>();
    const nextEventId=()=>'sit-'+(++localSeq);
 
-   for(const {atk,delay,eventOffset} of scheduled){
+   for(const [index,{atk,hasEvent}] of scheduled.entries()){
     const plan=await page.evaluate(arg=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.planCityAttack(arg),
      {city:atk.city.trim(),side:atk.side,pickedWorld:atk.pickedWorld});
     targetCities.add(plan.city.world.join(','));
-    const cmdTime=t+delay;
+    const cmdTime=startTimes[index];
     const entry:BattleOrderEntry={...cityAttackOrder(plan),id:'ord-'+(++localSeq),time:cmdTime};
     resolvedEntries.push(entry);
 
-    resolvedEvents.push(this.situationEntry({
+    if(hasEvent)resolvedEvents.push(this.situationEntry({
      title:atk.title,
      text:atk.text??'',
      side:plan.side
     },baseTel,nextEventId,{
-     time:t+eventOffset,
-     point:plan.city.world,
+     time:cmdTime,
+     point:plan.city.anchor??plan.city.world,
      side:plan.side,
      orderId:entry.id,
      orderKind:entry.kind
@@ -2426,7 +2416,19 @@ function rosterCountryId(country:string){
    }
 
    if(targetCities.size<minimumTargets)throw Error(`请至少指定 ${minimumTargets} 座不同的城市`);
+   const displayEvents=collectUnifiedBattleEvents({
+    situations:[...this.script.situations,...resolvedEvents],
+    chronicles:collectChronicleEvents({
+     transitions:this.script.transitions,
+     chronicles:this.script.chronicles
+    })
+   });
+   const displayStarts=scheduleBattleEventDisplays(displayEvents);
    const targetTime=t+DIRECTOR_ROUND_SECONDS;
+   if(enforceRound){
+    const eventCount=[...displayStarts.values()].filter(start=>start>=t-1e-6&&start<targetTime-1e-6).length;
+    if(eventCount<MIN_AI_ROUND_EVENTS)throw Error(`本轮排期后有 ${eventCount} 条事件开始显示，至少需要 ${MIN_AI_ROUND_EVENTS} 条。请给更多目标写战报，或提前安排有战报的城市推进。`);
+   }
    await this.saveRound(page);
    const fc={...this.frameConfig(false),renderSurface:false};
    const result=await page.evaluate(async({step,c})=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.advance(step,c),{
@@ -2454,8 +2456,8 @@ function rosterCountryId(country:string){
    const captured=collectCapturedCities(baseTel.cities,finalTel.cities);
    if(captured.length)finalTel.capturedCities=captured;
    sortBattleScript(this.script);
-   this.script.meta.duration=resolvedEvents.reduce((end,event)=>Math.max(end,situationEndTime(event)),
-    Math.max(this.script.meta.duration,finalTel.time));
+   this.script.meta.duration=Math.max(this.script.meta.duration,finalTel.time,
+    ...Array.from(displayStarts,([event,start])=>start+event.duration));
    this.telemetry=finalTel;
    this.pressurePlan=undefined;
    this.directedThrough=Math.max(this.directedThrough,finalTel.time);
@@ -3039,8 +3041,8 @@ function rosterCountryId(country:string){
   throw Error('No active battle script and no scriptSource/folder provided.');
  }
 
- async generateCover(params:{folder?:string;scriptSource?:string;videoPath?:string;outputPath?:string;mode?:'auto'|'first-frame';title?:string}){
-  return await generateExportCover(params);
+ async generateCover(params:{folder?:string;scriptSource?:string;videoPath?:string;outputPath?:string;mode?:'auto'|'first-frame'}){
+  return await generateExportCover({...params,hostUrl:this.url});
  }
 
  async publishBilibili(config:BilibiliPublishConfig){

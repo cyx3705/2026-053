@@ -1,12 +1,17 @@
-/* Deterministic terminator (sun longitude) for battle scripts.
-
-   The value is a *derived* quantity, not a user preference: night must stay
-   east of every warring country while the theater keeps low-angle relief
-   shadows. Both the live director and the offline export must arrive at the
-   same number from the same bounds, so the formula lives here instead of
-   being persisted as a viewer setting. */
+/* Shared live and export rules for placing the evening terminator. */
 
 import type {Bounds} from '../../b-code-对战宿主/contracts/index.js';
+import {clamp,DEG,EARTH_R,mercatorToLonLat,RAD,SOLAR_DECLINATION,wrapLon} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
+
+export const BATTLE_DUSK_RENDER_VIEW={projection:'globe',globeLighting:'solar',sunLonFromScene:true} as const;
+
+/** Place evening well east of the theater's earliest sunset latitude. */
+export function battleDuskSunLon([west,south,east]:Bounds):number{
+ const {lon,lat}=mercatorToLonLat(east,south);
+ const eastMargin=clamp((east-west)/EARTH_R*0.25,4*DEG,12*DEG);
+ const hourAngle=Math.acos(clamp(-Math.tan(lat)*Math.tan(SOLAR_DECLINATION),-1,1));
+ return wrapLon(lon+eastMargin-hourAngle)*RAD;
+}
 
 /* Mirrors b-code-TS前端/src/globe.ts. Kept local so host-side export can
    compute lighting without loading the GPU globe module. */

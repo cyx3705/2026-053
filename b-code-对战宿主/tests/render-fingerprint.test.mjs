@@ -67,7 +67,8 @@ test('concurrent outputs allocate independent directories and resumes require an
  const dir=await temp(t);
  const attempts=await Promise.all(Array.from({length:3},()=>allocateExportFolder('same',false,'test',dir)));
  assert.equal(new Set(attempts.map(result=>result.folderName)).size,3);
- await assert.rejects(allocateExportFolder('same',true,'test',dir),/full numbered/);
+ assert.deepEqual(new Set(attempts.map(result=>result.folderName)),new Set(['same','same (2)','same (3)']));
+ await assert.rejects(allocateExportFolder('missing',true,'test',dir),/找不到续导目录/);
  assert.deepEqual(await allocateExportFolder(attempts[0].folderName,true,'test',dir),attempts[0]);
  const fallback=await allocateExportFolder('...',false,'../../outside',dir);
  assert.equal(relative(dir,fallback.folder),fallback.folderName);assert.doesNotMatch(fallback.folderName,/[\\/]/);

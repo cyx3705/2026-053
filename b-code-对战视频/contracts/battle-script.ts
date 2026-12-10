@@ -110,10 +110,15 @@ export function arbitrationScript(script:BattleScript):BattleScript{
   settlement:script.settlement&&compact(script.settlement)};
 }
 
+const LEGACY_OPENING_DECLARATION_ID='auto-war-decl';
+
 /** Resolve the playback rules once, before building any epoch or loading saved grid state. */
 export function applyCurrentBattleRules(script:BattleScript,viewerSurgeKm?:number){
  script.meta.thermalDamping=2;
  if(viewerSurgeKm!==undefined)script.initialDynamics.surgeKm=viewerSurgeKm;
+ if(script.chronicles?.some(e=>e.id===LEGACY_OPENING_DECLARATION_ID)){
+  script.chronicles=script.chronicles.filter(e=>e.id!==LEGACY_OPENING_DECLARATION_ID);
+ }
  return script;
 }
 
@@ -372,9 +377,29 @@ export interface BattleMusicCue {
 
 export const EVENT_DISPLAY_SECONDS=2.5;
 export const SITUATION_DISPLAY_SECONDS=8;
+export const MAX_VISIBLE_BATTLE_EVENTS=2;
+
+/** Keeps event durations intact and delays overflow in one-second steps. */
+export function scheduleBattleEventDisplays<T extends {time:number;duration:number}>(events:readonly T[]):Map<T,number>{
+ const startTimes=new Map<T,number>();
+ let ends:number[]=[];
+ let lastStart=-Infinity;
+ for(const event of [...events].sort((a,b)=>a.time-b.time)){
+  let start=event.time+Math.max(0,Math.ceil(lastStart-event.time-1e-6));
+  ends=ends.filter(end=>end>start+1e-6);
+  if(ends.length>=MAX_VISIBLE_BATTLE_EVENTS){
+   start+=Math.max(1,Math.ceil(Math.min(...ends)-start-1e-6));
+   ends=ends.filter(end=>end>start+1e-6);
+  }
+  startTimes.set(event,start);
+  ends.push(start+event.duration);
+  lastStart=start;
+ }
+ return startTimes;
+}
 
 export function defaultRoundEventOffset(index:number):number{
- return Math.floor(index/3)*SITUATION_DISPLAY_SECONDS+(index%3)*0.5;
+ return Math.floor(index/MAX_VISIBLE_BATTLE_EVENTS)*SITUATION_DISPLAY_SECONDS+(index%MAX_VISIBLE_BATTLE_EVENTS)*0.5;
 }
 export {BATTLE_INTRO_DURATION} from './video-timing.js';
 export {DEFAULT_TERRAIN_LAYERS as BATTLE_TERRAIN_LAYERS} from '../../b-code-对战宿主/contracts/viewer-settings.js';
@@ -1753,7 +1778,6 @@ export function resolveTimelineClock(
 }
 
 export interface CollectChronicleInput {
- initialFactions:WarFactions;
  transitions?:FactionTransition[];
  settlement?:Settlement;
  chronicles?:BattleChronicleEvent[];
@@ -1771,24 +1795,6 @@ export function collectChronicleEvents(input:CollectChronicleInput):BattleChroni
  const nameOf=(id:string)=>splitMap[id]?.name||input.aliases?.[id]||COUNTRY_ZH_NAMES[id]||id;
  const sideText=(s:FactionSide)=>s==='red'?'红方阵营':s==='blue'?'蓝方阵营':'中立阵营';
  const byId=new Map<string,BattleChronicleEvent>();
-
- const explicit=input.chronicles||[];
- const hasOpeningDecl=explicit.some(e=>e.kind==='war_decl'&&e.time<=1.0);
- if(!hasOpeningDecl&&input.initialFactions.red.length&&input.initialFactions.blue.length){
-  const rNames=input.initialFactions.red.map(nameOf).join('·');
-  const bNames=input.initialFactions.blue.map(nameOf).join('·');
-  byId.set('auto-war-decl',{
-   id:'auto-war-decl',
-   time:0.2,
-   duration:EVENT_DISPLAY_SECONDS,
-   kind:'war_decl',
-   badge:'宣战',
-   title:`${rNames} 向 ${bNames} 宣战`,
-   text:'战局正式爆发，前线接触带进入交战状态。',
-   side:'red',
-   countries:[...input.initialFactions.red,...input.initialFactions.blue]
-  });
- }
 
  const sortedTr=[...(input.transitions||[])].sort((a,b)=>a.time-b.time||a.id.localeCompare(b.id));
  for(const tr of sortedTr){
@@ -1930,7 +1936,8 @@ export function collectChronicleEvents(input:CollectChronicleInput):BattleChroni
   }
  }
 
- for(const e of explicit){
+ for(const e of input.chronicles||[]){
+  if(e.id===LEGACY_OPENING_DECLARATION_ID)continue;
   const prev=byId.get(e.id);
   byId.set(e.id,{
    ...e,

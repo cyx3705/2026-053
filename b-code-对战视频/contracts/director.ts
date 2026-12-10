@@ -15,13 +15,13 @@ export interface DirectorAdvance {
 }
 export const CITY_ATTACK_PRESSURE=78;
 export const DIRECTOR_ROUND_SECONDS=20;
-export const MIN_AI_CITY_TARGETS=3;
-export const CITY_EVENT_WINDOW_SECONDS=4;
-export const MAX_CITY_EVENTS_PER_WINDOW=2;
-export const MAX_CITY_EVENT_GAP_SECONDS=10;
+export const MIN_AI_CITY_TARGETS=10;
+export const MIN_AI_ROUND_EVENTS=4;
+export const MIN_CITY_FRONT_DISTANCE_RATIO=0.02;
+export const MAX_CITY_ADVANCE_GAP_SECONDS=3;
 
 export interface CityAttackPlan {
- city:{name:string;zhName?:string;world:Point};
+ city:{name:string;zhName?:string;world:Point;anchor?:Point};
  side:'red'|'blue';
  actor:string;
  point:Point;

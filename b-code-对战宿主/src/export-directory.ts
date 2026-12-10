@@ -1,10 +1,28 @@
+import {existsSync} from 'node:fs';
 import {open,readFile,readdir,stat} from 'node:fs/promises';
-import {extname,join} from 'node:path';
+import {basename,extname,join} from 'node:path';
 import type {ExportConfig,RenderMusicSegment} from '../contracts/index.js';
 
 export function coverPathFor4x3(widePath:string){
  const extension=extname(widePath);
  return widePath.slice(0,widePath.length-extension.length)+'-4x3'+extension;
+}
+
+export function exportMediaPaths(directory:string){
+ const title=basename(directory);
+ const videoPath=join(directory,title+'.mp4');
+ const coverPath=join(directory,title+'.jpg');
+ return {title,videoPath,coverPath};
+}
+
+/** Find the media already on disk, including exports made before unified naming. */
+export function findExportMedia(directory:string){
+ const paths=exportMediaPaths(directory);
+ const stored=(current:string,previousName:string)=>{
+  const previous=join(directory,previousName);
+  return existsSync(current)||!existsSync(previous)?current:previous;
+ };
+ return {...paths,videoPath:stored(paths.videoPath,'combined.mp4'),coverPath:stored(paths.coverPath,'cover.jpg')};
 }
 
 function missing(error:NodeJS.ErrnoException){
@@ -20,8 +38,13 @@ async function readOptionalJson<T>(path:string):Promise<T|undefined>{
 }
 
 type SavedSettings=Pick<ExportConfig,'start'|'duration'|'width'|'height'|'fps'|'skipIntro'|'view'>&{generateCover?:boolean;coverMode?:'auto'|'first-frame'};
-interface ExportReport {config:SavedSettings;format?:Pick<SavedSettings,'start'|'duration'|'width'|'height'|'fps'|'view'>;streams?:{videoCodec:string;audioCodec:string|null};music?:RenderMusicSegment[];completedFrames?:number;timing?:{wallMs?:number;workers?:number}}
-interface ScriptMeta {duration?:number;resolution?:number[];fps?:number}
+interface ExportReport {title?:string;config:SavedSettings;format?:Pick<SavedSettings,'start'|'duration'|'width'|'height'|'fps'|'view'>;streams?:{videoCodec:string;audioCodec:string|null};music?:RenderMusicSegment[];completedFrames?:number;timing?:{wallMs?:number;workers?:number}}
+interface ScriptMeta {title?:string;duration?:number;resolution?:number[];fps?:number}
+
+export async function readExportTitle(directory:string){
+ const report=await readOptionalJson<ExportReport>(join(directory,'render-report.json'));
+ return typeof report?.title==='string'?report.title:undefined;
+}
 
 export async function previousExportSettings(root:string,folder:string):Promise<SavedSettings>{
  if(!folder||folder.startsWith('.')||/[\\/:]/.test(folder))throw Error('请提供导出目录名 folder，可用 nomos_list_exports 查找');
@@ -72,35 +95,29 @@ async function mapDirectories<T,R>(items:T[],read:(item:T)=>Promise<R>){
  return results;
 }
 
-// The ordinal establishes the order for most folders. Only ties need a timestamp.
 export async function listExportDirectory(root:string,completedOnly:boolean,filter=''){
  const entries=await readdir(root,{withFileTypes:true}).catch(error=>{if(missing(error))return [];throw error;});
  const needle=filter.toLowerCase();
- const rows=entries.filter(e=>e.isDirectory()&&e.name.toLowerCase().includes(needle)).map(e=>({folder:e.name,ordinal:Number(/^(\d+)-/.exec(e.name)?.[1]??0),mtime:0}));
- const counts=new Map<number,number>();
- for(const row of rows)counts.set(row.ordinal,(counts.get(row.ordinal)??0)+1);
- const results=await mapDirectories(rows,async row=>{
-  const tied=counts.get(row.ordinal)!>1;
-  if(!completedOnly&&!tied)return row;
-  const dir=join(root,row.folder);
-  const video=await statIfPresent(join(dir,'combined.mp4'));
+ const folders=entries.filter(e=>e.isDirectory()&&e.name.toLowerCase().includes(needle)).map(e=>e.name);
+ const results=await mapDirectories(folders,async folder=>{
+  const dir=join(root,folder);
+  const video=await statIfPresent(findExportMedia(dir).videoPath);
   if(completedOnly&&!video)return null;
-  if(tied)row.mtime=(video??await statIfPresent(dir))?.mtime.getTime()??0;
-  return row;
+  return {folder,mtime:(video??await statIfPresent(dir))?.mtimeMs??0};
  });
- return results.filter(row=>row!==null).sort((a,b)=>(b.ordinal-a.ordinal)||(b.mtime-a.mtime)).map(row=>row.folder);
+ return results.filter(row=>row!==null).sort((a,b)=>b.mtime-a.mtime||b.folder.localeCompare(a.folder,undefined,{numeric:true})).map(row=>row.folder);
 }
 
 export function readExportPage(root:string,folders:string[],verbose=true){
  return mapDirectories(folders,async folder=>{
-  const dir=join(root,folder),mp4=join(dir,'combined.mp4'),coverPath=join(dir,'cover.jpg');
+  const dir=join(root,folder),{videoPath:mp4,coverPath}=findExportMedia(dir);
   const coverPath4x3=coverPathFor4x3(coverPath);
   const [video,cover,cover4x3,meta,report,receipt]=await Promise.all([
    statIfPresent(mp4),statIfPresent(coverPath),verbose&&statIfPresent(coverPath4x3),
-   readScriptMeta(join(dir,'compiled-script.json')),verbose&&readOptionalJson<ExportReport>(join(dir,'render-report.json')),
+   readScriptMeta(join(dir,'compiled-script.json')),verbose?readOptionalJson<ExportReport>(join(dir,'render-report.json')):undefined,
    readOptionalJson<{bvid?:string}>(join(dir,'bilibili-publish.json'))
   ]);
-  return {folder,dur:meta?.duration||undefined,...(report&&report.config?{render:renderSummary(report,meta)}:{}),hasMp4:Boolean(video),...(verbose?{mp4:video?mp4:undefined}:{}),cover:Boolean(cover),
+  return {folder,title:report?.title??meta?.title??folder,dur:meta?.duration||undefined,...(report&&report.config?{render:renderSummary(report,meta)}:{}),hasMp4:Boolean(video),...(verbose?{mp4:video?mp4:undefined}:{}),cover:Boolean(cover),
    ...(cover4x3?{coverPath4x3}:{}),...(receipt?.bvid?{bvid:receipt.bvid}:{})};
  });
 }

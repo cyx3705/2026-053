@@ -10,7 +10,7 @@ import {ArbitrationParcelLayer,loadParcels} from './arbitration-parcels.js';
 import type {Camera,MapState} from '../contracts/battle-types.js';
 import {LiveTerritorySnapshots,useKnownFrozenBorders} from '../contracts/territory-replay.js';
 
-import {EVENT_DISPLAY_SECONDS,allianceMarkerSpec,confirmedDraftMarker,countryMarkerPlacement,declarationMarkerPlacement,arbitrationScript,COUNTRY_ZH_NAMES,resolveMapMarkerOption,type BattleChronicleEvent,type BattleChronicleKind,type BattleMapMarkerKind,type BattleScript,type MapMarkerOption} from '../contracts/battle-script.js';
+import {EVENT_DISPLAY_SECONDS,allianceMarkerSpec,confirmedDraftMarker,countryMarkerPlacement,arbitrationScript,COUNTRY_ZH_NAMES,resolveMapMarkerOption,type BattleChronicleEvent,type BattleChronicleKind,type BattleMapMarkerKind,type BattleScript,type MapMarkerOption} from '../contracts/battle-script.js';
 type Front = InstanceType<typeof NomosFrontline>;
 async function requestUrl(url:string,cmd:object){
  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cmd)});
@@ -61,14 +61,6 @@ export class Arbitration {
  get current(){return this.front.scene===this.scene?this.state:undefined;}
  get settlement():Settlement|undefined{return this.front.scene?.settlement;}
  get factions():WarFactions{return this.front.activeFactions();}
- announceOpening(factions:WarFactions){
-  if(!factions.red.length||!factions.blue.length||this.front.chronicles.some(event=>event.kind==='war_decl'&&event.time<=1))return;
-  const placement=declarationMarkerPlacement(factions.red.map(id=>this.resolveAnchor(id)),factions.blue.map(id=>this.resolveAnchor(id)));
-  if(!placement.point)return;
-  const names=(ids:string[])=>ids.map(id=>COUNTRY_ZH_NAMES[id]||id).join('·');
-  this.emitMarker({...placement,point:placement.point,id:'auto-war-decl',time:0.2,kind:'war_decl',defaultMarker:'war_decl',
-   title:names(factions.red)+'向'+names(factions.blue)+'宣战',side:'red',countries:[...factions.red,...factions.blue],option:true});
- }
  private apply(s:ArbitrationState){
   if(this.scene!==this.front.scene)return;
   if(this.state?.session===s.session&&this.state.revision>=s.revision)return;

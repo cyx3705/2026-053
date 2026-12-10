@@ -11,10 +11,10 @@ import {drawSettlementDraftBorders,drawSettlementSequence,drawTransitionSequence
 import { buildWarBorderMap,settlementFrame} from './settlement-map.js';
 import { COMBAT_ADMIN_BORDER_COLORS } from './combat-colors.js';
 import {settlementAt} from './arbitration.js';
-import type { BattleArbitrationMark, BattleCameraKeyframe, BattleOrderEntry, BattleScript, BattleTelemetry } from '../contracts/battle-script.js';
+import type { BattleArbitrationMark, BattleCameraKeyframe, BattleOrderEntry, BattleScript, BattleTelemetry, UnifiedBattleEvent } from '../contracts/battle-script.js';
 import { settlementEnd, settlementSubject } from '../contracts/settlement.js';
-import { BATTLE_TERRAIN_LAYERS, computeGeographicDistanceMetres, hasModelEventText, isCityAttackOrder, resolveTimelineClock, scriptFactions } from '../contracts/battle-script.js';
-import { terminatorSunLon } from '../contracts/terminator.js';
+import { BATTLE_TERRAIN_LAYERS, computeGeographicDistanceMetres, isCityAttackOrder, resolveTimelineClock, scheduleBattleEventDisplays, scriptFactions } from '../contracts/battle-script.js';
+import { battleDuskSunLon } from '../contracts/terminator.js';
 import {
   battleTelemetryCamera,
   buildCoalitionPalette,
@@ -34,9 +34,10 @@ import {
   syncDynamicCapitals,
   type TransitionVisualPolys,
 } from './battle-compiler-runtime.js';
-import { INTRO_DURATION, OUTRO_DURATION, fitBoundsCamera, followCamera, sceneDomainBounds, computeIntroCamera, computeIntroGlobePose, computeOutroCamera, computeIntroVisuals, drawIntroHUD, pointInSceneDomain, type IntroGlobePose } from './record-intro.js';
+import { INTRO_DURATION, OUTRO_DURATION, fitBoundsCamera, followCamera, sceneDomainBounds, computeIntroCamera, computeIntroGlobePose, computeOutroCamera, computeIntroVisuals, pointInSceneDomain, type IntroGlobePose } from './record-intro.js';
 import { formatBattleClockDate, frontlineDaysPerSecond } from './hud-clock.js';
-import {createSettledHud,hudGroundScale} from '../../../2026-052-NomosCore/b-code-图引擎/src/map-hud.js';
+import {createSettledHud,drawMapHud,hudGroundScale} from '../../../2026-052-NomosCore/b-code-图引擎/src/map-hud.js';
+import {mapLabLogo} from './maplab-logo.js';
 import { CITY_ATTACK_FULL_FRONT_METRES, CityTargetOffLand, planCityAttack, planSinglePointPincer, resolveTargetCity, type ResolvedTargetCity } from './battle-orders.js';
 import { EventCameraTimeline } from './event-camera.js';
 import { declarationOutline } from './declaration-camera.js';
@@ -47,7 +48,7 @@ import {params as queryParams} from '../../../2026-052-NomosCore/b-code-图引�
 import {cropGlobeFrame, GlobeCamera, mercatorToLonLat, SolarGaze, RAD} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
 import { battleFrontCoveragePoints, battleSituationCoveragePoints, buildFrontlineSurfaceContext, captureEventPoses, collectWorldCities, disposeEventSurface, resolveSituationBoxStyle, restoreEventPoses } from './situation-hud.js';
 import { computeChronicleCountryOverrides, computeCountryColorPalette, drawBattleMapEvents, disposeMarkerLabelSurface } from './map-markers.js';
-import type { Bounds, Camera, Drive, GridModel, MapState, ScenarioSituation } from '../contracts/battle-types.js';
+import type { Bounds, Camera, Drive, GridModel, MapState } from '../contracts/battle-types.js';
 import type { EpochPlan, FrontlineExportCheckpoint } from './frontline.js';
 import { packExportCheckpoint, unpackExportCheckpoint } from './export-checkpoint.js';
 
@@ -70,10 +71,6 @@ interface RecordCheckpoint {
   eventPoses?:ReturnType<typeof captureEventPoses>;
 }
 
-const DEFAULT_EUROPE_BOUNDS: [number, number, number, number] = [
-  -3757032.814272983, 2504688.542848654, 6261721.357121639, 12523442.714243278,
-];
-
 const EMPTY_ALIASES: Record<string, string> = {};
 
 export interface RecordBridgeDeps {
@@ -91,7 +88,6 @@ export interface RecordBridgeDeps {
   sharedMapReady: Promise<unknown>;
   getGpu: () => any;
   getGpuFailure: () => string | null;
-  getGisBounds: () => [number, number, number, number] | null;
   isDisposed: () => boolean;
   isGlobeActive: () => boolean;
   getElement: (id: string) => any;
@@ -121,7 +117,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     return INTRO_DURATION + time - firstSceneTime;
   }
   let exportHud: OffscreenCanvas | undefined;
-  const settledHud=document.createElement('canvas'),paintSettledHud=createSettledHud(settledHud);
+  const settledHud=document.createElement('canvas'),paintSettledHud=createSettledHud(settledHud,mapLabLogo);
   let exportLoaded = false;
   const eventCamera=new EventCameraTimeline((id,time)=>{
     const clock=frontline.scene?frontline.clockAt(time):undefined;
@@ -145,18 +141,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
   let compiledTransitionDetails: Record<string, TransitionVisualPolys> = {};
   let lastFrameCfg: FrameConfig | null = null;
   let restoreRound:((config:FrameConfig)=>Promise<void>)|undefined;
-  let openingSun: { bounds: Bounds; lon: number } | null = null;
-
-  /** Opening scene decides the terminator once: a settlement scene swap must not
-      move the sun mid-film, and two exports of one script must match exactly. */
-  function openingSunLon(): number | null {
-    const first = frontline.epochPlans?.[0]?.scene ?? frontline.scene;
-    const bounds = first ? sceneDomainBounds(first, first.bounds ?? null, state.projection === 'globe') : null;
-    if (!bounds) return null;
-    if (openingSun && openingSun.bounds.every((value, index) => value === bounds[index])) return openingSun.lon;
-    openingSun = { bounds: [...bounds] as Bounds, lon: terminatorSunLon(bounds) };
-    return openingSun.lon;
-  }
+  let openingSun: number | null = null;
 
 
   async function syncExportEpochPlans(startEpochIndex = 0,savedGrid?:SavedEpochGrid) {
@@ -206,12 +191,11 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
 
   function situationLayout(view: MapState) {
     const opening = !view.combatActive ? compiledPlan?.openingBounds : null;
-    const allEvents = frontline.getUnifiedEvents
-      ? frontline.getUnifiedEvents({
-          aliases: combatLayer.data?.aliases || EMPTY_ALIASES,
-          anchorForCountry: countryAnchor,
-        })
-      : frontline.situations;
+    const events: UnifiedBattleEvent[] = frontline.getUnifiedEvents({
+      aliases: combatLayer.data?.aliases || EMPTY_ALIASES,
+      anchorForCountry: countryAnchor,
+    });
+    const allEvents = Array.from(scheduleBattleEventDisplays(events), ([event, time]) => ({ ...event, time }));
     return {
       allSituations: allEvents,
       fallbackBounds: opening || frontline.getFrontCameraBounds?.() || frontline.getFrontBounds?.() || frontline.scene?.bounds,
@@ -256,19 +240,16 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
   function composeUnifiedEvents(
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null,
     cam: Camera, view: MapState,
-    displayTime: number, frontlineTime: number, introTime: number,
-    chronicleEvents: ReturnType<typeof frontline.getChronicleEvents>,
+    time: number, introTime: number,
     peace: ReturnType<typeof settlementAt>,
   ) {
     const showDiplomatic = !view.hideEventBar && introTime >= INTRO_DURATION - 1e-4;
-    drawBattleMapEvents(ctx, cam, view, frontlineTime, frontline, {
+    drawBattleMapEvents(ctx, cam, view, time, frontline, {
       aliases: combatLayer.data?.aliases || EMPTY_ALIASES,
       anchorForCountry: countryAnchor,
       includeFront: !peace,
       includeDiplomatic: showDiplomatic,
-      markerPlayback: showDiplomatic ? eventCamera.markerPlaybackAt(chronicleEvents, displayTime) : undefined,
       layout: () => situationLayout(view),
-      displayTime,
       introTime,
       introDuration: INTRO_DURATION,
     });
@@ -332,10 +313,11 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       const layout = situationLayout({ ...state, combatActive });
       const anchor = fitBattleCoverage(points, view) ??
         followCamera(sceneDomainBounds(frontline.scene, frontline.scene.bounds, view.globe)!, layout.fallbackBounds, c.width, c.height);
-      for (const situation of frontline.situations as ScenarioSituation[]) {
+      for (const situation of layout.allSituations) {
+        if(situation.source!=='front')continue;
         const weight = situationCameraWeight(time, situation);
         const leadWeight = situationCameraWeight(time, situation, 1.5);
-        if (leadWeight <= 0 || !hasModelEventText(situation)) continue;
+        if (leadWeight <= 0) continue;
         const subject = battleSituationCoveragePoints(situation, layout);
         planned.push(...subject.map(point => approachBattleSubject(point, anchor, leadWeight, view.globe)));
         if (weight > 0) points.push(...subject.map(point => approachBattleSubject(point, anchor, weight, view.globe)));
@@ -377,26 +359,12 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       rcam=eventCamera.poseAt(chronicleEvents,videoTime,rcam,{width:rw,height:rh,globe:useGlobe});
     }
     if (useGlobe) {
-      if (opts?.introPose) {
-        recGlobe.stopMotion();
-        recGlobe.lon = opts.introPose.lon;
-        recGlobe.lat = opts.introPose.lat;
-        recGlobe.scale = opts.introPose.scale;
-        recGlobe.pitch = opts.introPose.pitch;
-        recGlobe.bearing = opts.introPose.bearing;
-      } else if (introTime < INTRO_DURATION) {
-        const eb = deps.getGisBounds() || DEFAULT_EUROPE_BOUNDS;
-        const sb = sceneDomainBounds(frontline.scene,frontline.scene?.bounds||[-5e5,5e6,5e5,6e6],true)!;
-        const fb = frontline.getFrontCameraBounds?.() || frontline.getFrontBounds() || sb;
-        const pose = computeIntroGlobePose(introTime, eb, sb, fb, rw, rh, rcam, introPeacetime, compiledPlan?.openingBounds);
-        recGlobe.stopMotion();
-        recGlobe.lon = pose.lon;
-        recGlobe.lat = pose.lat;
-        recGlobe.scale = pose.scale;
-        recGlobe.pitch = pose.pitch;
-        recGlobe.bearing = pose.bearing;
+      const introPose=opts?.introPose??(introTime<INTRO_DURATION?computeIntroGlobePose(introTime,rcam):undefined);
+      recGlobe.stopMotion();
+      if (introPose) {
+        const {lon,lat,scale,pitch,bearing}=introPose;
+        Object.assign(recGlobe,{lon,lat,scale,pitch,bearing});
       } else {
-        recGlobe.stopMotion();
         recGlobe.syncFromMercator(rcam);
         recGlobe.pitch = 0;
         recGlobe.bearing = 0;
@@ -588,13 +556,11 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
           arrows?.draw(rctx, rcam, recState, frontline.getSimTime(videoTime), false, recState.arrows || opts?.showCityAttackArrows);
       },
       events() {
-        if (!isOutro) composeUnifiedEvents(rctx, rcam, recState, displayTime, videoTime, introTime, chronicleEvents, peace);
+        if (!isOutro) composeUnifiedEvents(rctx, rcam, recState, videoTime, introTime, peace);
       },
     });
     if (restoreViewport) deps.draw();
     const groundScale = hudGroundScale(rcam.scale, gFrame?.lat);
-    const rawIntroTitle = frontline.scene?.title || '';
-    const introSubtitle = introPeacetime && rawIntroTitle === '战前态势' ? '' : rawIntroTitle;
     if (!(state as any).hideCornerHud) {
       const clockLabel = formatBattleClockDate(
         recState.regionYear ?? state.regionYear,
@@ -603,16 +569,16 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
         recState.calendarDate ?? state.calendarDate
       );
       if (introTime >= INTRO_DURATION) {
-        paintSettledHud(rw,rh,rcam,videoTime,groundScale,clockLabel);
+        paintSettledHud(rw,rcam,videoTime,groundScale,clockLabel);
         rctx.drawImage(settledHud,0,0);
       } else if (renderMode) {
         if (!exportHud || exportHud.width !== rw || exportHud.height !== rh) exportHud=new OffscreenCanvas(rw,rh);
         const hud=exportHud.getContext('2d')!;
         hud.clearRect(0,0,rw,rh);
-        drawIntroHUD(hud,rcam,rw,rh,introTime,videoTime,introSubtitle,groundScale,clockLabel);
+        drawMapHud(hud,rcam,rw,introTime,videoTime,groundScale,clockLabel,mapLabLogo);
         rctx.drawImage(exportHud,0,0);
       } else {
-        drawIntroHUD(rctx,rcam,rw,rh,introTime,videoTime,introSubtitle,groundScale,clockLabel);
+        drawMapHud(rctx,rcam,rw,introTime,videoTime,groundScale,clockLabel,mapLabLogo);
       }
     }
     if (opts?.telemetry) drawDiagnosticOverlay(rctx, opts.telemetry);
@@ -630,8 +596,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     if (c.globeLighting === 'studio' || c.globeLighting === 'solar') state.globeLighting = c.globeLighting;
     if (c.globeAtmosphere !== undefined) state.globeAtmosphere = c.globeAtmosphere;
     if (c.sunLonFromScene) {
-      const sceneLon = openingSunLon();
-      if (sceneLon !== null) state.sunLon = sceneLon;
+      if (openingSun !== null) state.sunLon = openingSun;
     } else if (c.sunLon !== undefined) state.sunLon = c.sunLon;
     state.arrows = false;
     if (c.camera) Object.assign(camera, c.camera);
@@ -1275,6 +1240,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
   }
 
   async function initHeadlessScene(scene: any, model: any, c: FrameConfig, opts?: { startEpochIndex?: number; skipInitialSim?: boolean },saved?:RecordCheckpoint) {
+    openingSun = null;
     const gpu = deps.getGpu();
     if (!gpu) throw Error(deps.getGpuFailure() || 'WebGL2 unavailable');
     await deps.datasetsReady;
@@ -1348,6 +1314,10 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       combatLayer.active = false;
     }
     lastRefreshedGpu = null;
+    // Keep one geographic dusk anchor through camera moves and later epochs.
+    const openingScene=frontline.epochPlans?.[0]?.scene??scene;
+    const sunBounds=(isPeacetime?compiledPlan?.openingBounds:null)??sceneDomainBounds(openingScene,openingScene.bounds,true);
+    openingSun=sunBounds?battleDuskSunLon(sunBounds):null;
     applyFrame(c);
     deps.clearRenderTimer();
     if ((state.layer === 'frontfield' || state.frontfieldOverlay) && gpu) await gpu.loadFrontField();
@@ -1432,7 +1402,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     const warmFrame=warmGlobe?recGlobe.frame(c.width,c.height,state.globeLighting,state.sunLon):null;
     if(warmFrame&&state.globeLighting==='solar')recordGaze.update(warmFrame,gazeSceneTime(time));
     if(warmSituations){
-      composeUnifiedEvents(null,targetCam,{...state,width:c.width,height:c.height,globe:recGlobe,globeFrame:warmFrame},time,time,INTRO_DURATION,frontline.getChronicleEvents(combatLayer.data?.aliases||EMPTY_ALIASES),settlementAt(frontline,time));
+      composeUnifiedEvents(null,targetCam,{...state,width:c.width,height:c.height,globe:recGlobe,globeFrame:warmFrame},time,INTRO_DURATION,settlementAt(frontline,time));
     }
     return targetCam;
   }
@@ -1483,18 +1453,12 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       const simStarted = performance.now();
       await waitForSimulationAt(0);
       frameTimings.simWaitMs += performance.now() - simStarted;
-      const eb = deps.getGisBounds() || DEFAULT_EUROPE_BOUNDS;
       const sb = sceneDomainBounds(frontline.scene,frontline.scene.bounds,deps.isGlobeActive())!;
       const fb = frontline.getFrontBounds?.() || frontline.getFrontCameraBounds?.() || frontline.scene.bounds;
       // Land exactly on the camera the battle segment starts from (tracker / fixed export camera) -> no jump at the handoff.
       const endCam: Camera = c.camera ? { ...c.camera } : compiledPlan ? compiledPlan.tracker.desiredAt(0, sb, fb, c.width, c.height, null, scriptedCoverage(0,c)?.fit) : { ...(exportBaseCamera || camera) };
       if (compiledPlan && !c.camera) compiledPlan.tracker.reset(endCam);
-      const introPeacetime = Boolean(
-        frontline.scene?.peacetime ||
-        (frontline.scene && !frontline.initialFactions?.red?.length && !frontline.initialFactions?.blue?.length)
-      );
-      const opening = compiledPlan?.openingBounds;
-      const pose = deps.isGlobeActive() ? computeIntroGlobePose(introTime, eb, sb, fb, c.width, c.height, endCam, introPeacetime, opening) : undefined;
+      const pose = deps.isGlobeActive() ? computeIntroGlobePose(introTime,endCam) : undefined;
       if (gazeOnly) {
         if (pose) {
           Object.assign(recGlobe, pose);
@@ -1504,7 +1468,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       }
       const surface = ensureRenderSurface(c.width, c.height);
       const out = surface.getContext('2d', { alpha: false })!;
-      const rcam = pose ? { x: pose.x, y: pose.y, scale: pose.scale } : computeIntroCamera(introTime, eb, sb, fb, c.width, c.height, endCam, introPeacetime, opening);
+      const rcam = pose ? { x: pose.x, y: pose.y, scale: pose.scale } : computeIntroCamera(introTime,endCam);
       const keep = { ...camera };
       const keepGlobe = { lon: globe.lon, lat: globe.lat, scale: globe.scale, pitch: globe.pitch, bearing: globe.bearing };
       await ensureGpuForCamera(rcam, c, true, pose);

@@ -1,7 +1,7 @@
 import type { Page } from 'playwright';
 import type { FrameConfig, RenderAPI } from '../contracts/index.js';
 import { eventDuration, resolveTimelineClock, scriptFactions, type BattleScript } from '../../b-code-对战视频/contracts/battle-script.js';
-import { composeBronzeFrontlineCover, coverTitleLines } from './bronze-cover-art.js';
+import { composeExportCovers, coverTitleLines, type CoverTypography } from './bronze-cover-art.js';
 
 export interface CoverWindow { start?: number; duration?: number; fps?: number }
 
@@ -52,22 +52,21 @@ export function frontlineCoverTimes(script: BattleScript | null, window: CoverWi
   return [...new Set(samples.sort((a, b) => a.score - b.score).map(({ time }) => time))];
 }
 
-export function frontlineCoverText(title: string, sides: [string, string]): { lines: string[]; subtitle: string } {
-  const [matchup, ...story] = title.split(/\s+[·—|｜]\s+/u);
+export function frontlineCoverText(title: string, sides: [string, string]): CoverTypography {
   const normalize = (value: string) => value.replace(/\s+|vs\.?|×/giu, '').toLowerCase();
   const matchesSides = sides.every(side => normalize(title).includes(normalize(side)));
   return {
-    lines: coverTitleLines(story.length ? story.join(' · ') : matchup),
-    subtitle: story.length ? matchup.replace(/\s+vs\.?\s+/giu, ' × ') : matchesSides ? '' : sides.filter(Boolean).join(' × '),
+    lines: coverTitleLines(title),
+    subtitle: matchesSides ? '' : sides.filter(Boolean).join(' × '),
   };
 }
 
-export async function renderBronzeFrontlineCover(page: Page, script: BattleScript | null, times: number[], frame: FrameConfig, title: string, sides: [string, string]) {
+export async function renderBronzeFrontlineCover(page: Page, script: BattleScript, times: number[], frame: FrameConfig, typography: CoverTypography) {
   const targetTime = times[0] ?? 0;
   const shot = await page.evaluate(async ({ script, frame, targetTime }) => {
     const api = (window as unknown as { nomosRender: RenderAPI }).nomosRender;
     if (!api.renderAt || !api.battle?.countryCameraBounds) return;
-    const coverScript = script ? { ...script, meta: { ...script.meta, includeIntro: false } } : script;
+    const coverScript = { ...script, meta: { ...script.meta, includeIntro: false } };
     await api.loadVideoProject({ modeId: 'battle', schemaVersion: 1, payload: coverScript }, frame);
     const metaPair = script?.meta?.factions
       ? [...script.meta.factions.red, ...script.meta.factions.blue]
@@ -83,17 +82,13 @@ export async function renderBronzeFrontlineCover(page: Page, script: BattleScrip
     const camera = {
       x: (west + east) / 2,
       y: (south + north) / 2,
-      scale: Math.max((east - west) / 1450, (north - south) / 860, 32),
+      scale: Math.max((east - west) / 1320, (north - south) / 860, 32),
     };
     await api.renderAt(targetTime, { ...frame, camera, introHud: false, hideCornerHud: true, hideEventBar: true } as FrameConfig);
     await document.fonts.ready;
     return { time: targetTime, camera };
   }, { script, frame, targetTime });
   if (!shot) return;
-  const jpeg = await page.evaluate(composeBronzeFrontlineCover, { camera: shot.camera, ...frontlineCoverText(title, sides), sides });
-  return {
-    coverTime: shot.time,
-    image: Buffer.from(jpeg.wide.split(',')[1], 'base64'),
-    image4x3: Buffer.from(jpeg.classic.split(',')[1], 'base64'),
-  };
+  const images = await page.evaluate(composeExportCovers, { mapScale: shot.camera.scale, ...typography });
+  return { ...images, coverTime: shot.time };
 }

@@ -46,9 +46,9 @@ Thumbs.db
 # Local video exports & heavy binaries
 /z-剧本与视频导出/**/compiled-script.json
 /z-剧本与视频导出/**/compiled-script.nomos
+/z-剧本与视频导出/**/compiled-script.nomos.assets.json
 /z-剧本与视频导出/**/*.mp4
-/z-剧本与视频导出/**/cover.jpg
-/z-剧本与视频导出/**/cover-4x3.jpg
+/z-剧本与视频导出/**/*.jpg
 /z-剧本与视频导出/**/clips.txt
 /z-剧本与视频导出/**/render-report.json
 /z-剧本与视频导出/**/bilibili-publish.json

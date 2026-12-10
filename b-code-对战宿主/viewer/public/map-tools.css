@@ -153,6 +153,8 @@
 .battle-tool-group h3{margin:0;color:var(--muted);font-size:12px;font-weight:600}
 .battle-tool-group>button{justify-self:start}
 .battle-tool-group>button[hidden]{display:none}
+.battle-video-title{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center;font-size:12px}
+.battle-video-title input{width:100%;min-height:28px;padding:4px 7px;font:inherit;color:inherit;border:1px solid var(--line);background:var(--paper,#f2ead8)}
 .combat-controls p{margin:0;line-height:1.55;white-space:pre-line;color:var(--muted)}
 .combat-controls button{
   font:inherit;

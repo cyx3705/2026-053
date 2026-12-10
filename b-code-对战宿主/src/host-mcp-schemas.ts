@@ -17,7 +17,7 @@ export const hostMcpSchemas=[
     folder:{type:'string',description:'导出目录全名'},
     reuseExportSettings:{type:'boolean',description:'沿用folder原片配置'},
     workers:{type:'integer',minimum:1,maximum:9,description:'并行路数上限，默认按内存分配'},
-    output:{type:'string'},
+    output:{type:'string',description:'统一视频标题，复用于成片文件、封面和投稿。省略时使用剧本标题；续导时填写已有目录全名。'},
     width:{type:'integer',minimum:16,maximum:4096,multipleOf:2},
     height:{type:'integer',minimum:16,maximum:4096,multipleOf:2},
     fps:{type:'integer',minimum:1,maximum:120},
@@ -38,12 +38,12 @@ export const hostMcpSchemas=[
    filter:{type:'string',description:'目录名子串'},
    limit:{type:'integer',minimum:0,maximum:50,default:12,description:'0返全部'},
    offset:{type:'integer',minimum:0,default:0,description:'续页nextOffset'},
-   verbose:{type:'boolean'},completedOnly:{type:'boolean',default:false,description:'仅含combined.mp4'}
+   verbose:{type:'boolean'},completedOnly:{type:'boolean',default:false,description:'仅显示已有 MP4 的导出'}
   }}
  },
  {
   name:'nomos_generate_cover',
-  description:'生成并预览封面。对战默认自动选帧，生成16:9和4:3青铜浮雕。',
+  description:'生成并预览同一版式的 16:9 和 4:3 封面。对战默认自动选帧。',
   inputSchema:{
    type:'object',
    properties:{
@@ -51,7 +51,6 @@ export const hostMcpSchemas=[
     scriptSource:{type:'string'},
     videoPath:{type:'string'},
     outputPath:{type:'string'},
-    title:{type:'string'},
     mode:{enum:['auto','first-frame']}
    }
   }

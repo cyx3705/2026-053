@@ -117,10 +117,9 @@ test('peacetime opening script parses, round-trips, and configures pure politica
  assert.equal(midIntro.combatAlpha,0);
  assert.equal(midIntro.warringCitiesAlpha,midIntro.otherCitiesAlpha);
  const endPose={x:2100000,y:6800000,scale:950};
- const euBounds=[-3757032,2504688,6261721,12523442];
- const cam=computeIntroCamera(INTRO_DURATION,euBounds,euBounds,euBounds,1920,1080,endPose,true);
+ const cam=computeIntroCamera(INTRO_DURATION,endPose);
  assert.deepEqual(cam,endPose);
- const gPose=computeIntroGlobePose(INTRO_DURATION,euBounds,euBounds,euBounds,1920,1080,endPose,true);
+ const gPose=computeIntroGlobePose(INTRO_DURATION,endPose);
  assert.equal(gPose.scale,950);
  assert.equal(gPose.pitch,0);
  assert.equal(gPose.bearing,0);

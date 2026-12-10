@@ -1,5 +1,5 @@
 /* Royal Geographical Society / Copperplate Atlas on-map political & diplomatic event markers:
- * one-shot deterministic animations (fade in -> animate once -> fade out) with WebGL2 surface-baked
+ * one-shot deterministic animations (fade in -> animate once -> fade out) with
  * larger copperplate bordered event labels across live preview, 3D globe, and 2K MP4 export. */
 import type {
   BattleChronicleEvent,
@@ -13,6 +13,7 @@ import {
   eventDuration,
   resolveEventDisplayText,
   resolveEventMarkerKind,
+  scheduleBattleEventDisplays,
 } from '../contracts/battle-script.js';
 import { nomosFont } from '../../../2026-052-NomosCore/b-code-图引擎/src/dom.js';
 import {declarationRoutePoints,declarationRoutes} from './declaration-camera.js';
@@ -21,14 +22,15 @@ import {
   drawCopperMedallionFace,
   easeEventFade as ease,
   resolveEventBoxStyle,
-  type SurfaceEventSpec,
 } from '../../../2026-052-NomosCore/b-code-图引擎/src/event-surface.js';
 import {
   computeTheaterMeterPerDesignPx,
   disposeEventSurface,
-  renderUnifiedEventBoxes,
+  drawEventCaption,
+  keepEventCaptionInView,
   solveEventWorldPose,
   type MapCaption,
+  type CaptionOcclusion,
   type SolveWorldPoseOptions,
 } from './situation-hud.js';
 import type { Camera, MapState, Point, ScenarioSituation } from '../contracts/battle-types.js';
@@ -139,33 +141,46 @@ function toUnifiedRenderEvent(
 export function computeActiveMapMarkers(
   videoTime: number,
   events: readonly (UnifiedBattleEvent | BattleChronicleEvent | ScenarioSituation)[],
-  playback?: import('./event-camera.js').MarkerPlayback,
   fallbackPoint?: Point
 ): ActiveMapMarkerState[] {
-  if (!events.length || !Number.isFinite(videoTime)) return [];
+  return activeMapMarkersAt(videoTime, mapMarkerSchedule(events, {fallbackPoint}));
+}
+
+function mapMarkerSchedule(
+  events: readonly (UnifiedBattleEvent | BattleChronicleEvent | ScenarioSituation)[],
+  options?: Parameters<typeof toUnifiedRenderEvent>[1]
+) {
+  const anchored = events.flatMap(raw => {
+    const event = toUnifiedRenderEvent(raw, options);
+    return event?.point ? [{...event, point: event.point}] : [];
+  });
+  return scheduleBattleEventDisplays(anchored);
+}
+
+function activeMapMarkersAt(
+  videoTime: number,
+  schedule: ReturnType<typeof mapMarkerSchedule>
+): ActiveMapMarkerState[] {
+  if (!Number.isFinite(videoTime)) return [];
   const active: ActiveMapMarkerState[] = [];
-  for (const raw of events) {
-    const ev = toUnifiedRenderEvent(raw, { fallbackPoint });
-    if (!ev?.point) continue;
-    const authoredDuration = ev.duration;
-    const window = playback?.windows.get(ev.id);
-    const dur = window ? window.end - window.start : authoredDuration;
-    const elapsed = window && playback ? playback.time - window.start : videoTime - ev.time;
+  for (const [ev, start] of schedule) {
+    const dur = ev.duration;
+    const elapsed = videoTime - start;
     const remaining = dur - elapsed;
     if (elapsed < -1e-6 || remaining <= 1e-6) continue;
     const inSec = Math.min(MAP_MARKER_FADE_IN_SEC, dur * 0.24);
     const outSec = Math.min(MAP_MARKER_FADE_OUT_SEC, dur * 0.30);
-    const fadeIn = ev.time <= 1e-4 ? 1 : ease(inSec > 1e-4 ? elapsed / inSec : 1);
+    const fadeIn = start <= 1e-4 ? 1 : ease(inSec > 1e-4 ? elapsed / inSec : 1);
     const fadeOut = ease(outSec > 1e-4 ? remaining / outSec : 1);
     const alpha = clamp01(Math.min(fadeIn, fadeOut));
     if (alpha <= 0.004) continue;
     const enterT = clamp01(elapsed / 0.65);
-    const animSec = authoredDuration - Math.min(MAP_MARKER_FADE_OUT_SEC, authoredDuration * 0.30);
+    const animSec = dur - outSec;
     const animT = clamp01(elapsed / Math.max(0.4, animSec));
     const exitT = clamp01(remaining / Math.max(0.05, outSec));
-    const phase: ActiveMapMarkerState['phase'] = elapsed < inSec && ev.time > 1e-4 ? 'in' : remaining < outSec ? 'out' : 'hold';
+    const phase: ActiveMapMarkerState['phase'] = elapsed < inSec && start > 1e-4 ? 'in' : remaining < outSec ? 'out' : 'hold';
     active.push({
-      event: ev as UnifiedBattleEvent & { point: Point },
+      event: ev,
       elapsed: Math.max(0, elapsed),
       remaining: Math.max(0, remaining),
       duration: dur,
@@ -176,7 +191,6 @@ export function computeActiveMapMarkers(
       phase,
     });
   }
-  active.sort((a, b) => (a.event.time !== b.event.time ? a.event.time - b.event.time : a.event.id.localeCompare(b.event.id)));
   return active;
 }
 
@@ -203,37 +217,6 @@ function projectWorld(
   const sx = (wx - camera.x) / camera.scale + rw * 0.5;
   const sy = (camera.y - wy) / camera.scale + rh * 0.5;
   return { x: sx, y: sy, visible: true, limb: 1 };
-}
-
-function sampleArchCurve(
-  from: Point,
-  to: Point,
-  camera: Camera,
-  state: MapState,
-  rw: number,
-  rh: number,
-  liftFactor = 0.24,
-  steps = 32
-): Array<{ x: number; y: number; alpha: number }> {
-  const p0 = projectWorld(from[0], from[1], camera, state, rw, rh);
-  const p1 = projectWorld(to[0], to[1], camera, state, rw, rh);
-  if (!p0.visible && !p1.visible) return [];
-  const distPx = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-  const lift = clamp(distPx * liftFactor, 18, Math.min(rw, rh) * 0.18);
-  const pts: Array<{ x: number; y: number; alpha: number }> = [];
-  for (let i = 0; i <= steps; i++) {
-    const u = i / steps;
-    const wx = from[0] + (to[0] - from[0]) * u;
-    const wy = from[1] + (to[1] - from[1]) * u;
-    const pr = projectWorld(wx, wy, camera, state, rw, rh);
-    if (!pr.visible) continue;
-    pts.push({
-      x: pr.x,
-      y: pr.y - Math.sin(Math.PI * u) * lift,
-      alpha: pr.limb,
-    });
-  }
-  return pts;
 }
 
 function roundRectPath(
@@ -457,18 +440,13 @@ function drawGearShape(
   ctx.restore();
 }
 
-function drawWarDeclMarker(
+function drawWarDeclarationRoutes(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  cx: number,
-  cy: number,
   R: number,
-  state: ActiveMapMarkerState,
+  elapsed: number,
   accent: string,
-  fromPts: ProjectedMarkerPoint[],
-  toPts: ProjectedMarkerPoint[],
   arcs: Array<{ pts: Array<{ x: number; y: number; alpha: number }> }>
 ) {
-  const { elapsed } = state;
   const drawFrac = ease((elapsed - 0.10) / 0.92);
 
   // One-shot synchronized ultimatum arcs from all declaring countries to all targets
@@ -504,63 +482,17 @@ function drawWarDeclMarker(
     }
   }
 
-  // Simultaneous target impact rings and crossed strike marks on every defending country
-  if (toPts.length && drawFrac > 0.80) {
-    const hitT = clamp01((drawFrac - 0.80) / 0.20);
-    const impact = clamp01((elapsed - 0.90) / 0.95);
-    for (const targetPt of toPts) {
-      if (!targetPt.visible) continue;
-      if (impact < 1) {
-        drawPulseRing(ctx, targetPt.x, targetPt.y, R * (0.48 + impact * 1.15), 'rgba(176, 40, 42, 0.9)', Math.max(1.3, R * 0.068), (1 - impact) * hitT * targetPt.limb);
-        drawPulseRing(ctx, targetPt.x, targetPt.y, R * (0.35 + impact * 0.72), 'rgba(222, 178, 72, 0.88)', Math.max(1.0, R * 0.045), (1 - impact) * hitT * targetPt.limb);
-      }
-      ctx.save();
-      ctx.translate(targetPt.x, targetPt.y);
-      ctx.globalAlpha *= hitT * targetPt.limb;
-      const cr = R * 0.36;
-      ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(244, 239, 228, 0.88)';
-      ctx.lineWidth = Math.max(3.2, R * 0.14);
-      ctx.beginPath();
-      ctx.moveTo(-cr, -cr); ctx.lineTo(cr, cr);
-      ctx.moveTo(cr, -cr); ctx.lineTo(-cr, cr);
-      ctx.stroke();
+}
 
-      ctx.strokeStyle = '#8b2424';
-      ctx.lineWidth = Math.max(1.8, R * 0.085);
-      ctx.beginPath();
-      ctx.moveTo(-cr, -cr); ctx.lineTo(cr, cr);
-      ctx.moveTo(cr, -cr); ctx.lineTo(-cr, cr);
-      ctx.stroke();
-      ctx.restore();
-
-      if (elapsed >= 0.90 && elapsed <= 1.42) {
-        const sp = 1 - Math.abs((elapsed - 1.08) / 0.28);
-        if (sp > 0) {
-          drawStarSpark(ctx, targetPt.x, targetPt.y, R * 0.34 * sp, R * 0.10 * sp, 8, 'rgba(246, 206, 98, 0.92)', elapsed * 2.4);
-        }
-      }
-    }
-  }
-
-  // Synchronized origin mobilization crests when multiple countries declare together
-  if (fromPts.length > 1) {
-    const subPop = clamp(easeOutBack(elapsed / 0.30), 0.4, 1.08);
-    const subWave = clamp01((elapsed - 0.12) / 0.78);
-    const subR = R * 0.46;
-    for (const fp of fromPts) {
-      if (!fp.visible) continue;
-      ctx.save();
-      ctx.globalAlpha *= fp.limb;
-      if (subWave < 1) {
-        drawPulseRing(ctx, fp.x, fp.y, subR * (0.85 + subWave * 1.1), accent, Math.max(1.0, subR * 0.08), (1 - subWave) * 0.82);
-      }
-      drawMedallionBase(ctx, fp.x, fp.y, subR, accent, { scale: subPop });
-      drawStarSpark(ctx, fp.x, fp.y, subR * 0.48, subR * 0.19, 4, accent, elapsed * 0.75);
-      ctx.restore();
-    }
-  }
-
+function drawWarDeclMarker(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  R: number,
+  state: ActiveMapMarkerState,
+  accent: string,
+) {
+  const { elapsed } = state;
   // Single clash shockwave once blades meet at focal medallion
   const clashT = clamp01((elapsed - 0.38) / 0.95);
   if (elapsed >= 0.38 && clashT < 1) {
@@ -884,93 +816,13 @@ function drawExileMarker(
   cy: number,
   R: number,
   state: ActiveMapMarkerState,
-  accent: string,
-  targetPt: ProjectedMarkerPoint | null,
-  arcPts: Array<{ x: number; y: number; alpha: number }>
+  accent: string
 ) {
-  const { elapsed } = state;
-  const ev = state.event;
-  const hasDest = Boolean(ev.to && targetPt && targetPt.visible && arcPts.length >= 2);
-  const flightT = ease((elapsed - 0.28) / 1.15);
-
-  drawMedallionBase(ctx, cx, cy, R * 0.88, accent, { ghost: true });
+  const pop = clamp(easeOutBack(state.elapsed / 0.32), 0.4, 1.08);
+  drawMedallionBase(ctx, cx, cy, R, accent, { scale: pop });
   ctx.save();
   ctx.translate(cx, cy + R * 0.04);
-  ctx.globalAlpha *= 0.45;
-  ctx.setLineDash([3, 2]);
-  drawCrownShape(ctx, R * 0.72, R * 0.50, 'rgba(212, 162, 58, 0.22)', 'rgba(46, 56, 54, 0.78)');
-  ctx.setLineDash([]);
-  ctx.restore();
-
-  if (hasDest && targetPt && ev.to) {
-    const maxIdx = Math.max(1, Math.floor((arcPts.length - 1) * flightT));
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(arcPts[0].x, arcPts[0].y);
-    for (let i = 1; i <= maxIdx; i++) ctx.lineTo(arcPts[i].x, arcPts[i].y);
-    ctx.setLineDash([6, 4]);
-    ctx.lineWidth = Math.max(1.8, R * 0.09);
-    ctx.strokeStyle = 'rgba(194, 144, 42, 0.90)';
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-
-    if (flightT < 0.98) {
-      const tip = arcPts[maxIdx];
-      ctx.save();
-      ctx.translate(tip.x, tip.y);
-      ctx.globalAlpha *= tip.alpha;
-      drawCrownShape(ctx, R * 0.86, R * 0.60, '#e3b448', '#1e2421');
-      ctx.restore();
-      return;
-    }
-
-    const arriveT = ease((elapsed - 1.35) / 0.38);
-    if (elapsed >= 1.35 && elapsed <= 2.30) {
-      const rip = clamp01((elapsed - 1.35) / 0.95);
-      drawPulseRing(ctx, targetPt.x, targetPt.y, R * (0.9 + rip * 1.15), 'rgba(212, 162, 58, 0.88)', Math.max(1.2, R * 0.065), (1 - rip) * targetPt.limb);
-    }
-    drawMedallionBase(ctx, targetPt.x, targetPt.y, R * 0.96, accent, { scale: clamp(0.55 + arriveT * 0.45, 0.55, 1.05) });
-    ctx.save();
-    ctx.translate(targetPt.x, targetPt.y + R * 0.04);
-    ctx.globalAlpha *= targetPt.limb;
-    drawCrownShape(ctx, R * 0.88, R * 0.62, '#e3b448', '#1e2421');
-    ctx.restore();
-    return;
-  }
-
-  // Single-point fallback: local departure arc settling cleanly
-  const arcX0 = cx + R * 0.15;
-  const arcY0 = cy - R * 0.10;
-  const arcX1 = cx + R * 1.15;
-  const arcY1 = cy - R * 0.92;
-  const ctrlX = cx + R * 0.55;
-  const ctrlY = cy - R * 1.12;
-  const u = clamp01(flightT);
-  const ix = (1 - u) * (1 - u) * arcX0 + 2 * (1 - u) * u * ctrlX + u * u * arcX1;
-  const iy = (1 - u) * (1 - u) * arcY0 + 2 * (1 - u) * u * ctrlY + u * u * arcY1;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(arcX0, arcY0);
-  const segs = 16;
-  for (let i = 1; i <= Math.max(1, Math.round(segs * u)); i++) {
-    const t = (i / segs) * u;
-    const px = (1 - t) * (1 - t) * arcX0 + 2 * (1 - t) * t * ctrlX + t * t * arcX1;
-    const py = (1 - t) * (1 - t) * arcY0 + 2 * (1 - t) * t * ctrlY + t * t * arcY1;
-    ctx.lineTo(px, py);
-  }
-  ctx.setLineDash([4, 3]);
-  ctx.lineWidth = Math.max(1.5, R * 0.075);
-  ctx.strokeStyle = 'rgba(194, 144, 42, 0.92)';
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.restore();
-
-  drawMedallionBase(ctx, ix, iy, R * 0.68, accent);
-  ctx.save();
-  ctx.translate(ix, iy + R * 0.02);
-  drawCrownShape(ctx, R * 0.68, R * 0.48, '#e3b448', '#1e2421');
+  drawCrownShape(ctx, R * 0.88, R * 0.62, '#e3b448', '#1e2421');
   ctx.restore();
 }
 
@@ -1516,8 +1368,7 @@ export function drawBattleMapEvents(
   includeFront: boolean;
   includeDiplomatic: boolean;
   layout: () => SolveWorldPoseOptions;
-  markerPlayback?: import('./event-camera.js').MarkerPlayback;
-  displayTime?: number;
+  occlusions?: readonly CaptionOcclusion[];
   introTime?: number;
   introDuration?: number;
  },
@@ -1525,13 +1376,12 @@ export function drawBattleMapEvents(
  const includeFront = options.includeFront && !state.hideSituationHud;
  const includeDiplomatic = options.includeDiplomatic && !state.hideEventBar;
  if (!includeFront && !includeDiplomatic) return;
- const {aliases, anchorForCountry, markerPlayback, introTime, introDuration} = options;
- const events = source.getUnifiedEvents({aliases, anchorForCountry, includeFront, includeDiplomatic});
+ const {aliases, anchorForCountry, introTime, introDuration} = options;
+ const events = source.getUnifiedEvents({aliases, anchorForCountry});
  if (!events.length) return;
  const layout = options.layout();
- const renderTime = includeDiplomatic && !includeFront ? options.displayTime ?? time : time;
- drawUnifiedEvents(ctx,camera,state,renderTime,events,{
-  markerPlayback, introTime, introDuration,
+ drawUnifiedEvents(ctx,camera,state,time,events,{
+  includeFront, includeDiplomatic, introTime, introDuration, occlusions: options.occlusions,
   layout:{...layout,allSituations:layout.allSituations??events},
   resolveCountryPoint:ids=>ids?.map(anchorForCountry).find(Boolean),
  });
@@ -1545,9 +1395,10 @@ export function drawUnifiedEvents(
   videoTime: number,
   events: readonly (UnifiedBattleEvent | BattleChronicleEvent | ScenarioSituation)[],
   opts?: {
-    hideLabels?: boolean;
+    includeFront?: boolean;
+    includeDiplomatic?: boolean;
     layout?: SolveWorldPoseOptions;
-    markerPlayback?: import('./event-camera.js').MarkerPlayback;
+    occlusions?: readonly CaptionOcclusion[];
     introTime?: number;
     introDuration?: number;
     rw?: number;
@@ -1574,35 +1425,29 @@ export function drawUnifiedEvents(
     return b && b.length >= 4 ? [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5] as Point : undefined;
   })();
 
-  const normalized: UnifiedBattleEvent[] = [];
-  for (const raw of events) {
-    const item = toUnifiedRenderEvent(raw, {
-      orders: opts?.layout?.orders,
-      fallbackPoint: fallbackCenter,
-      resolveCountryPoint: opts?.resolveCountryPoint,
-    });
-    if (item) normalized.push(item);
-  }
-  if (!normalized.length) return;
-
-  const active = computeActiveMapMarkers(videoTime, normalized, opts?.markerPlayback, fallbackCenter);
+  const schedule = mapMarkerSchedule(events, {
+    orders: opts?.layout?.orders,
+    fallbackPoint: fallbackCenter,
+    resolveCountryPoint: opts?.resolveCountryPoint,
+  });
+  const isVisibleSource = (event: UnifiedBattleEvent) =>
+    event.source === 'front' ? opts?.includeFront !== false : opts?.includeDiplomatic !== false;
+  const active = activeMapMarkersAt(videoTime, schedule).filter(({event}) => isVisibleSource(event));
   if (!active.length) return;
 
   const hs = clamp(rw / 1920, 0.72, 1.35);
-  const viewM = state.globeFrame?.scale ?? camera.scale;
   const boxStyle = resolveEventBoxStyle(state, opts?.layout?.boxStyle);
   const sceneBounds = opts?.layout?.sceneBounds ?? opts?.layout?.fallbackBounds;
   const defaultWorldM = opts?.layout?.worldMeterPerDesignPx ?? computeTheaterMeterPerDesignPx(sceneBounds, opts?.layout?.fallbackBounds);
 
   const captions: MapCaption[] = [];
   const captionById = new Map<string, MapCaption>();
-  for (const event of normalized) {
-    if (!event.point || !event.title.trim()) continue;
-    const window = opts?.markerPlayback?.windows.get(event.id);
-    const duration = window ? window.end - window.start : event.duration;
+  for (const [event, start] of schedule) {
+    if (!event.title.trim() || !isVisibleSource(event)) continue;
+    const duration = event.duration;
     const cap: MapCaption = {
       id: event.id,
-      time: event.time,
+      time: start,
       duration,
       title: event.title,
       text: event.subtext ?? event.title,
@@ -1613,114 +1458,57 @@ export function drawUnifiedEvents(
       ...(event.scale !== undefined ? { scale: event.scale } : {}),
       ...(event.angle !== undefined ? { angle: event.angle } : {}),
       ...(event.curvature !== undefined ? { curvature: event.curvature } : {}),
-      captionEnd: event.time + duration,
+      captionEnd: start + duration,
     };
     captions.push(cap);
     captionById.set(event.id, cap);
   }
 
-  const extraSituations = (opts?.layout?.allSituations ?? []).filter(s => !captionById.has(s.id));
+  const eventIds = new Set(events.map(event => event.id));
+  const extraSituations = (opts?.layout?.allSituations ?? []).filter(s => !eventIds.has(s.id));
   const layout: SolveWorldPoseOptions = {
     ...opts?.layout,
     boxStyle,
     worldMeterPerDesignPx: defaultWorldM,
     allSituations: [...captions, ...extraSituations],
   };
-
-  const specs: Array<SurfaceEventSpec & { sx: number; sy: number }> = [];
-  const decorations: Array<() => void> = [];
+  const viewport = {camera, view: state, width: rw, height: rh, occlusions: opts?.occlusions ?? []};
 
   for (const item of active) {
     const ev = item.event;
     const origin = projectWorld(ev.point[0], ev.point[1], camera, state, rw, rh);
-    const targetPt = ev.to ? projectWorld(ev.to[0], ev.to[1], camera, state, rw, rh) : null;
-    const rawFrom = ev.origins?.length ? ev.origins : [ev.point];
-    const rawTo = ev.targets?.length ? ev.targets : (ev.to ? [ev.to] : []);
-    const fromPts = rawFrom.map(pt => projectWorld(pt[0], pt[1], camera, state, rw, rh));
-    const toPts = rawTo.map(pt => projectWorld(pt[0], pt[1], camera, state, rw, rh));
-    const warArcs = ev.marker === 'war_decl' ? declarationRoutes(ev as unknown as BattleChronicleEvent, !!state.globeFrame).map(route => ({
-      pts: declarationRoutePoints(route).map(([x, y]) => projectWorld(x, y, camera, state, rw, rh))
-        .filter(point => point.visible).map(point => ({ x: point.x, y: point.y, alpha: point.limb })),
-    })) : [];
-    const arcLimb = Math.max(0, ...warArcs.map(arc => Math.max(0, ...arc.pts.map(point => point.alpha))));
-    const anyVisible = origin.visible || Boolean(targetPt?.visible) || fromPts.some(p => p.visible) || toPts.some(p => p.visible) || arcLimb > 0;
-    if (!anyVisible) continue;
-
     const style = MAP_MARKER_STYLES[ev.marker] ?? MAP_MARKER_STYLES.front;
     const accent = sideAccent(ev.side) ?? style.accent;
-    const scaleMult = clamp(typeof ev.scale === 'number' && Number.isFinite(ev.scale) ? ev.scale : 1, 0.5, 2.5);
-    const R = (ev.source === 'front' ? 22 : 27) * hs * scaleMult;
-    const maxLimb = Math.max(origin.limb, targetPt?.limb ?? 0, ...fromPts.map(p => p.limb), ...toPts.map(p => p.limb), arcLimb);
-    const visAlpha = item.alpha * introFade * maxLimb;
-    if (visAlpha <= 0.004) continue;
 
-    const arcPts = ev.to ? sampleArchCurve(ev.point, ev.to, camera, state, rw, rh, ev.marker === 'exile' ? 0.28 : 0.18) : [];
-
-    decorations.push(() => {
-      if (!ctx) return;
+    if (ctx && ev.marker === 'war_decl') {
+      const arcs = declarationRoutes(ev as BattleChronicleEvent, !!state.globeFrame).map(route => ({
+        pts: declarationRoutePoints(route).map(([x, y]) => projectWorld(x, y, camera, state, rw, rh))
+          .filter(point => point.visible).map(point => ({ x: point.x, y: point.y, alpha: point.limb })),
+      }));
       ctx.save();
-      ctx.globalAlpha = visAlpha;
-      if (ev.marker === 'war_decl') {
-        drawWarDeclMarker(ctx, origin.x, origin.y, R, item, accent, fromPts, toPts, warArcs);
-      } else if (ev.marker === 'surrender') {
-        drawSurrenderMarker(ctx, origin.x, origin.y, R, item, accent);
-      } else if (ev.marker === 'peace') {
-        drawPeaceMarker(ctx, origin.x, origin.y, R, item, accent);
-      } else if (ev.marker === 'coup') {
-        drawCoupMarker(ctx, origin.x, origin.y, R, item, accent);
-      } else if (ev.marker === 'exile') {
-        drawExileMarker(ctx, origin.x, origin.y, R, item, accent, targetPt, arcPts);
-      } else if (ev.marker === 'mobilize') {
-        drawMobilizeMarker(ctx, origin.x, origin.y, R, item, accent);
-      } else if (ev.marker === 'twist') {
-        drawTwistMarker(ctx, origin.x, origin.y, R, item, accent);
-      } else if (ev.marker === 'attack') {
-        drawAttackMarker(ctx, origin.x, origin.y, R, item, accent);
-      } else if (ev.marker === 'encircle') {
-        drawEncircleMarker(ctx, origin.x, origin.y, R, item, accent);
-      } else if (ev.marker === 'defend') {
-        drawDefendMarker(ctx, origin.x, origin.y, R, item, accent);
-      } else if (ev.marker === 'siege') {
-        drawSiegeMarker(ctx, origin.x, origin.y, R, item, accent);
-      } else {
-        drawFrontMarker(ctx, origin.x, origin.y, R, item, accent);
-      }
+      ctx.globalAlpha = item.alpha * introFade;
+      drawWarDeclarationRoutes(ctx, 22 * hs, item.elapsed, accent, arcs);
       ctx.restore();
-    });
+    }
 
     const caption = captionById.get(ev.id);
-    const labelAlpha = item.alpha * introFade * origin.limb;
-    if (opts?.hideLabels || !caption || !origin.visible || labelAlpha <= 0.008) continue;
-    const pose = solveEventWorldPose(caption, layout);
-    if (!pose) continue;
+    const alpha = item.alpha * introFade * origin.limb;
+    if (!caption || !origin.visible || alpha <= 0.008) continue;
+    const worldPose = solveEventWorldPose(caption, layout);
+    if (!worldPose || !ctx) continue;
+    const pose = keepEventCaptionInView(caption,worldPose,layout,viewport);
 
-    specs.push({
-      id: ev.id,
-      text: pose.text,
-      ...(pose.subtext ? { subtext: pose.subtext } : {}),
-      wx: pose.wx,
-      wy: pose.wy,
-      sx: origin.x,
-      sy: origin.y,
-      alpha: labelAlpha,
-      curvature: pose.curvature,
-      sideSign: pose.sideSign,
-      fallbackSide: ev.side === 'red' ? -1 : ev.side === 'blue' ? 1 : 0,
-      worldMeterPerDesignPx: pose.worldMeterPerDesignPx,
-      boxOffsetX: pose.boxOffsetX,
-      boxOffsetY: pose.boxOffsetY,
-      boxStyle,
-      accent,
-      gapPx: pose.gapPx,
-      sizeScale: pose.sizeScale,
-      rotRad: 0,
-      anchorBias: pose.anchorBias,
+    const side = ev.side === 'red' ? -1 : ev.side === 'blue' ? 1 : 0;
+    drawEventCaption(ctx, pose, origin, camera, state, rw, rh, alpha, side, accent, (x, y, radius) => {
+      const drawBadge = {
+        war_decl: drawWarDeclMarker, surrender: drawSurrenderMarker, peace: drawPeaceMarker,
+        coup: drawCoupMarker, exile: drawExileMarker, mobilize: drawMobilizeMarker, twist: drawTwistMarker,
+        attack: drawAttackMarker, encircle: drawEncircleMarker, defend: drawDefendMarker, siege: drawSiegeMarker,
+        front: drawFrontMarker,
+      }[ev.marker];
+      drawBadge(ctx, x, y, radius, item, accent);
     });
   }
-
-  if (!ctx) return;
-  renderUnifiedEventBoxes(ctx, specs, camera, state.globeFrame ?? null, rw, rh, viewM, opts?.layout?.frontline);
-  for (const draw of decorations) draw();
 }
 
 /** Unified on-map marker + title/subtext entry point (retains drawMapMarkers name for callers and tests). */
@@ -1731,9 +1519,10 @@ export function drawMapMarkers(
   videoTime: number,
   events: readonly (UnifiedBattleEvent | BattleChronicleEvent | ScenarioSituation)[],
   opts?: {
-    hideLabels?: boolean;
+    includeFront?: boolean;
+    includeDiplomatic?: boolean;
     layout?: SolveWorldPoseOptions;
-    markerPlayback?: import('./event-camera.js').MarkerPlayback;
+    occlusions?: readonly CaptionOcclusion[];
     introTime?: number;
     introDuration?: number;
     rw?: number;

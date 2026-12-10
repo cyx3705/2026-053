@@ -19,9 +19,12 @@ import {COUNTRY_ZH_NAMES,parseBattleScript,resolveTimelineClock,scriptFactions,v
 import {readBattleScriptFile} from './script-assets.js';
 import {EXPORTS,ROOT,RUNTIME} from './paths.js';
 import {ensureHostHandle} from './host-client.js';
-import {coverPathFor4x3,listExportDirectory} from './export-directory.js';
+import {coverPathFor4x3,findExportMedia,listExportDirectory,readExportTitle} from './export-directory.js';
+import {normalizeVideoTitle} from './export-folder.js';
 import {mergeExportView} from './export.js';
-import {frontlineCoverTimes,renderBronzeFrontlineCover,type CoverWindow} from './frontline-cover.js';
+import {frontlineCoverText,frontlineCoverTimes,renderBronzeFrontlineCover,type CoverWindow} from './frontline-cover.js';
+import {composeExportCovers} from './bronze-cover-art.js';
+import {BATTLE_DUSK_RENDER_VIEW} from '../../b-code-对战视频/contracts/terminator.js';
 
 const BILI_DIR=join(RUNTIME,'bilibili');
 const ACCOUNTS_DIR=join(BILI_DIR,'accounts');
@@ -254,8 +257,12 @@ export async function logoutBilibili(accountQuery?:string):Promise<BilibiliStatu
  return buildStatusResponse(await readRegistry(),'');
 }
 
-function buildDefaults(script:BattleScript|null,folderName:string,descriptionMode:'minimal'|'timeline'|'custom'='timeline'){
- const title=(script?.meta.title||folderName.replace(/^\d+-/,'').replace(/-/g,' ')).trim().slice(0,80);
+async function resolveVideoTitle(script:BattleScript|null,folderDir:string|undefined,fallback:string){
+ const exported=folderDir?await readExportTitle(folderDir):undefined;
+ return normalizeVideoTitle(exported??script?.meta.title??'',normalizeVideoTitle(fallback));
+}
+
+function buildDefaults(script:BattleScript|null,title:string,descriptionMode:'minimal'|'timeline'|'custom'='timeline'){
  const isShowcase=script?.meta.scenario==='showcase';
  const names=script?.meta.names;
  const lines:string[]=[
@@ -291,7 +298,7 @@ export async function readPublishingSummaries(folders:string[]):Promise<ExportFo
  const list:ExportFolderSummary[]=[];
  for(const folder of folders){
   const dir=join(EXPORTS,folder);
-  const mp4=join(dir,'combined.mp4');
+  const {videoPath:mp4,coverPath:coverFile}=findExportMedia(dir);
   const scriptFile=join(dir,'compiled-script.json');
   const receiptFile=join(dir,'bilibili-publish.json');
   const hasMp4=existsSync(mp4);
@@ -304,8 +311,7 @@ export async function readPublishingSummaries(folders:string[]):Promise<ExportFo
   if(existsSync(receiptFile)){
    try{published=JSON.parse(await readFile(receiptFile,'utf8')) as BilibiliPublishResult;}catch{}
   }
-  const defaults=buildDefaults(script,folder);
-  const coverFile=join(dir,'cover.jpg');
+  const defaults=buildDefaults(script,await resolveVideoTitle(script,dir,folder));
   const hasCover=existsSync(coverFile);
   list.push({
    folder,
@@ -334,9 +340,9 @@ async function resolveVideoAndFolder(config:BilibiliPublishConfig){
  let videoPath=config.videoPath?resolve(ROOT,config.videoPath):undefined;
  if(!folderDir&&!videoPath){
   const [latest]=await listExportDirectory(EXPORTS,true);
-  if(latest){folderName=latest;folderDir=resolve(EXPORTS,latest);videoPath=join(folderDir,'combined.mp4');}
+  if(latest){folderName=latest;folderDir=resolve(EXPORTS,latest);}
  }
- if(folderDir&&!videoPath)videoPath=join(folderDir,'combined.mp4');
+ if(folderDir&&!videoPath)videoPath=findExportMedia(folderDir).videoPath;
  if(videoPath&&!folderDir){
   const parent=dirname(videoPath);
   const rel=relative(EXPORTS,parent);
@@ -348,18 +354,19 @@ async function resolveVideoAndFolder(config:BilibiliPublishConfig){
  return{folderName,folderDir,videoPath};
 }
 
-async function extractFirstFrameCover(videoPath:string,outPath:string,signal:AbortSignal):Promise<string>{
- await mkdir(dirname(outPath),{recursive:true});
- const p=spawn('ffmpeg',['-hide_banner','-loglevel','error','-y','-ss','0','-i',videoPath,'-frames:v','1','-q:v','2',outPath],{
+async function extractFirstFrame(videoPath:string,signal:AbortSignal):Promise<Buffer>{
+ const p=spawn('ffmpeg',['-hide_banner','-loglevel','error','-ss','0','-i',videoPath,'-frames:v','1','-q:v','2','-f','image2pipe','-c:v','mjpeg','pipe:1'],{
   windowsHide:true,
   signal,
-  stdio:['ignore','ignore','pipe']
+  stdio:['ignore','pipe','pipe']
  });
+ const chunks:Buffer[]=[];
+ p.stdout.on('data',b=>chunks.push(b));
  let err='';
  p.stderr.on('data',b=>{err=(err+b).slice(-4000);});
- const [code]=await once(p,'exit');
- if(code!==0||!existsSync(outPath))throw Error('截取视频第一帧封面失败：'+(err||'exit '+code));
- return outPath;
+ const [code]=await once(p,'close');
+ if(code!==0||!chunks.length)throw Error('截取视频第一帧封面失败：'+(err||'exit '+code));
+ return Buffer.concat(chunks);
 }
 
 async function uploadCoverInModal(page:Page,coverPath:string){
@@ -492,7 +499,7 @@ export interface ExportCoverResult {
 
 /** Auto covers use a representative battle frame when the export contains a visible front. */
 export async function generateExportCover(
- opts:{folder?:string;scriptSource?:string;videoPath?:string;outputPath?:string;mode?:'auto'|'first-frame';title?:string;hostUrl?:string},
+ opts:{folder?:string;scriptSource?:string;videoPath?:string;outputPath?:string;mode?:'auto'|'first-frame';hostUrl?:string},
  signal:AbortSignal=new AbortController().signal,
  renderPage?:Page
 ):Promise<ExportCoverResult>{
@@ -503,26 +510,51 @@ export async function generateExportCover(
   const latest=(await listExportDirectory(EXPORTS,true))[0]??(await listExportDirectory(EXPORTS,false))[0];
   if(latest)folderDir=resolve(EXPORTS,latest);
  }
- if(folderDir&&!videoPath)videoPath=join(folderDir,'combined.mp4');
- const script=await loadScriptForCover(folderDir,opts.scriptSource);
+ if(!folderDir&&videoPath){
+  const parent=dirname(videoPath);
+  if(dirname(parent)===EXPORTS)folderDir=parent;
+ }
+ const media=folderDir?findExportMedia(folderDir):undefined;
+ if(!videoPath)videoPath=media?.videoPath;
+ const savedScript=folderDir?await loadScriptForCover(folderDir):null;
+ const script=savedScript??await loadScriptForCover(undefined,opts.scriptSource);
+ const title=await resolveVideoTitle(script,folderDir,media?.title??(videoPath?basename(videoPath,'.mp4'):'Nomos 战线推演'));
  const outPath=opts.outputPath
   ?resolve(ROOT,opts.outputPath)
-  :(folderDir?join(folderDir,'cover.jpg'):join(BILI_DIR,'cover-generated.jpg'));
- const title=(opts.title||script?.meta.title||(folderDir?basename(folderDir).replace(/^\d+-/,'').replace(/-/g,' '):'Nomos 战线推演')).trim().slice(0,80);
- const firstFrame=async():Promise<ExportCoverResult>=>{
-  if(!videoPath||!existsSync(videoPath))throw Error('无法生成封面：未找到视频文件或剧本');
-  await extractFirstFrameCover(videoPath,outPath,signal);
-  return{coverPath:outPath,width:2560,height:1440,modeUsed:'first-frame',title};
+  :media?.coverPath??join(BILI_DIR,title+'.jpg');
+ const report:undefined|{format?:CoverWindow&{view?:ViewSettings}}=folderDir&&!opts.scriptSource
+  ?await readFile(join(folderDir,'render-report.json'),'utf8').then(text=>JSON.parse(text)).catch(()=>undefined)
+  :undefined;
+ const times=script?frontlineCoverTimes(script,report?.format??{}):[];
+ const clock=script?resolveTimelineClock(times[0]??0,scriptFactions(script.meta),script.transitions,script.settlement,script.chronicles):undefined;
+ const factions=clock&&(clock.activeFactions.red.length||clock.activeFactions.blue.length)?clock.activeFactions:script?.meta.factions;
+ const name=(id:string|undefined)=>id?(clock?.splitEntities?.[id]?.name||COUNTRY_ZH_NAMES[id]||id):'';
+ const formatSide=(ids:string[])=>name(ids[0])+(ids.length>1?' 等'+ids.length+'国':'');
+ const rawNames=script?.meta.names?.length?script.meta.names:script?.meta.pair??['',''];
+ const sides:[string,string]=factions?[formatSide(factions.red),formatSide(factions.blue)]:[name(rawNames[0]),name(rawNames[1])];
+ const typography=frontlineCoverText(title,sides);
+ const savePair=async({wide,classic,width,height}:Awaited<ReturnType<typeof composeExportCovers>>)=>{
+  signal.throwIfAborted();
+  await mkdir(dirname(outPath),{recursive:true});
+  const coverPath4x3=coverPathFor4x3(outPath);
+  await Promise.all([
+   writeFile(outPath,Buffer.from(wide.split(',')[1],'base64')),
+   writeFile(coverPath4x3,Buffer.from(classic.split(',')[1],'base64')),
+  ]);
+  return {coverPath:outPath,coverPath4x3,width,height,title};
  };
- if(opts.mode==='first-frame')return firstFrame();
+ const firstFrame=async(page=renderPage):Promise<ExportCoverResult>=>{
+  if(!videoPath||!existsSync(videoPath))throw Error('无法生成封面：未找到视频文件或剧本');
+  const frame=await extractFirstFrame(videoPath,signal);
+  const browser=page?undefined:await chromium.launch({headless:true});
+  try{
+   const target=page??await browser!.newPage();
+   const images=await target.evaluate(composeExportCovers,{image:'data:image/jpeg;base64,'+frame.toString('base64'),...typography});
+   return {...await savePair(images),modeUsed:'first-frame'};
+  }finally{await browser?.close().catch(()=>{});}
+ };
+ if(!script||!times.length||opts.mode==='first-frame')return firstFrame();
 
- if(!script)return firstFrame();
- const report:undefined|{format:CoverWindow&{view?:ViewSettings}}=folderDir&&!opts.scriptSource
-  ?JSON.parse(await readFile(join(folderDir,'render-report.json'),'utf8')):undefined;
- const times=frontlineCoverTimes(script,report?.format??{});
- if(!times.length)return firstFrame();
-
- await mkdir(dirname(outPath),{recursive:true});
  const host=renderPage?undefined:await ensureHostHandle(opts.hostUrl);
  const browserArgs=process.platform==='win32'
   ?['--use-gl=angle','--use-angle=vulkan','--enable-webgl','--ignore-gpu-blocklist']
@@ -533,52 +565,34 @@ export async function generateExportCover(
   if(renderPage)await page.setViewportSize({width:1920,height:1080});
   // The render lane's private solver endpoint is closed by the time the cover starts.
   const origin=renderPage?new URL(renderPage.url()).origin:host!.url;
-  await page.goto(origin+'/?render=1&mode=battle'+(times.length?'&batch=1':''),{waitUntil:'domcontentloaded',timeout:30000});
+  await page.goto(origin+'/?render=1&mode=battle&batch=1',{waitUntil:'domcontentloaded',timeout:30000});
   await page.waitForFunction(()=>!!(window as unknown as {nomosRender?:RenderAPI}).nomosRender,{timeout:30000});
-  const clockAtCover=script&&times.length?resolveTimelineClock(times[0],scriptFactions(script.meta),script.transitions,script.settlement,script.chronicles):undefined;
-  const f=clockAtCover&&(clockAtCover.activeFactions.red.length||clockAtCover.activeFactions.blue.length)?clockAtCover.activeFactions:script?.meta.factions;
-  const splitName=(id:string)=>clockAtCover?.splitEntities?.[id]?.name||COUNTRY_ZH_NAMES[id]||id;
-  const fmtList=(ids:string[])=>ids.length>1?`${splitName(ids[0])} 等${ids.length}国`:(splitName(ids[0])||'');
-  const rawNames=(script.meta.names?.length?script.meta.names:undefined)||script.meta.pair||[script.meta.view?.highlightCountry||'China','Blue'];
-  const names:[string,string]=f?[fmtList(f.red),fmtList(f.blue)]:[
-   splitName(rawNames[0]),
-   splitName(rawNames[1])
-  ];
   const persistedPath=join(RUNTIME,'viewer-settings.json');
   let persistedRaw:Record<string,unknown>|null=null;
   if(existsSync(persistedPath)){try{persistedRaw=JSON.parse(await readFile(persistedPath,'utf8'));}catch{}}
   const persisted=viewerSettingsToDefaults(persistedRaw);
   const mergedView=mergeExportView(persisted.view,script?.meta.view,report?.format?.view);
   const frame:FrameConfig={
-   projection:'globe',globeLighting:'studio',globeAtmosphere:true,
-   ...mergedView,
+   globeAtmosphere:true,...mergedView,...BATTLE_DUSK_RENDER_VIEW,
    width:1920,height:1080,introHud:false,
     hideCornerHud:true,hideSituationHud:true,hideEventBar:true,
    layers:{borders:true,waterOverlay:true,heightOverlay:true,landscapeOverlay:true,...(mergedView.layers||{}),cities:false}
   };
-  if(times.length){
-   const battleFrame:FrameConfig={
-    ...frame,height:1280,camera:undefined,projection:'flat',layer:'background',frontLayer:'control',glowStyle:3,
-    hideEventBar:true,regionFill:false,soloHighlight:false,highlightCountry:undefined,
-    displayQuality:2,contourDetail:true,
-    layers:{borders:true,cities:false,waterOverlay:true,heightOverlay:true,landscapeOverlay:true,
-     trafficOverlay:false,economyOverlay:false,boundaryOverlay:false,frontfieldOverlay:false},
-   };
-   try{
-    const cover=await renderBronzeFrontlineCover(page,script,times,battleFrame,title,names);
-    signal.throwIfAborted();
-    if(cover){
-     const coverPath4x3=coverPathFor4x3(outPath);
-     await writeFile(coverPath4x3,cover.image4x3);
-     await writeFile(outPath,cover.image);
-     return {coverPath:outPath,coverPath4x3,width:1920,height:1080,modeUsed:'bronze-frontline',title,coverTime:cover.coverTime};
-    }
-   }catch(error){
-    signal.throwIfAborted();
-    console.warn('战线封面回退：',error instanceof Error?error.message:String(error));
-   }
+  const battleFrame:FrameConfig={
+   ...frame,height:1280,camera:undefined,layer:'background',frontLayer:'control',glowStyle:3,
+   hideEventBar:true,regionFill:false,soloHighlight:false,highlightCountry:undefined,
+   displayQuality:2,contourDetail:true,
+   layers:{borders:true,cities:false,waterOverlay:true,heightOverlay:true,landscapeOverlay:true,
+    trafficOverlay:false,economyOverlay:false,boundaryOverlay:false,frontfieldOverlay:false},
+  };
+  try{
+   const cover=await renderBronzeFrontlineCover(page,script,times,battleFrame,typography);
+   if(cover)return {...await savePair(cover),modeUsed:'bronze-frontline',coverTime:cover.coverTime};
+  }catch(error){
+   signal.throwIfAborted();
+   console.warn('战线封面回退：',error instanceof Error?error.message:String(error));
   }
-  return firstFrame();
+  return await firstFrame(page);
  }finally{
   await browser?.close().catch(()=>{});
   await host?.close().catch(()=>{});
@@ -662,7 +676,7 @@ export async function publishBilibiliVideo(
  if(folderDir&&existsSync(join(folderDir,'compiled-script.json'))){
   try{script=JSON.parse(await readFile(join(folderDir,'compiled-script.json'),'utf8')) as BattleScript;}catch{}
  }
- const defaults=buildDefaults(script,folderName||basename(videoPath,'.mp4'),config.descriptionMode||'timeline');
+ const defaults=buildDefaults(script,await resolveVideoTitle(script,folderDir,folderName||basename(videoPath,'.mp4')),config.descriptionMode||'timeline');
  const isShowcase=script?.meta.scenario==='showcase';
  const title=defaults.title;
  const description=(config.description?.trim()||defaults.description).slice(0,2000);
@@ -677,15 +691,12 @@ export async function publishBilibiliVideo(
   throw Error('指定的视频封面文件不存在：'+effectiveCoverPath);
  }
  if(!effectiveCoverPath){
-  const defaultCover=folderDir?join(folderDir,'cover.jpg'):join(BILI_DIR,'cover-first-frame.jpg');
-  const gen=await generateExportCover({
+  const storedCover=folderDir?findExportMedia(folderDir).coverPath:undefined;
+  effectiveCoverPath=storedCover&&existsSync(storedCover)&&!config.coverMode?storedCover:(await generateExportCover({
    ...(folderName?{folder:folderName}:{}),
    videoPath,
-   outputPath:defaultCover,
-   mode:config.coverMode??'auto',
-   title
-  },signal);
-  effectiveCoverPath=gen.coverPath;
+   mode:config.coverMode??'auto'
+  },signal)).coverPath;
  }
 
  progress(0.05,`正在使用账号「${account.uname||account.key}」进入 B 站投稿页…`);

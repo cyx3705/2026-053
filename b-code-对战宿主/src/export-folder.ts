@@ -1,40 +1,39 @@
-import {mkdir,readdir} from 'node:fs/promises';
+import {mkdir,stat} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {EXPORTS} from './paths.js';
 
-function sanitizeFolderLabel(raw:string,fallback='battle'):string{
- const clean=String(raw||'').trim()
-  .replace(/[\\/:*?"<>|\x00-\x1f]+/g,'-')
-  .replace(/\s+/g,'-')
-  .replace(/-+/g,'-')
-  .replace(/^[-.]+|[-.]+$/g,'')
-  .slice(0,60);
- return clean||fallback;
+const TITLE_LIMIT=80;
+const forbidden='\\/:*?"<>|';
+const fullwidth='＼／：＊？＂＜＞｜';
+const truncateTitle=(title:string,limit:number)=>title.slice(0,limit).replace(/[\uD800-\uDBFF]$/u,'');
+
+export function normalizeVideoTitle(raw:string,fallback='地图推演'){
+ const safe=raw.replace(/[\u0000-\u001f\u007f]/g,' ').trim().replace(/^[. ]+|[. ]+$/g,'');
+ const mapped=[...safe].map(char=>{
+  const index=forbidden.indexOf(char);
+  return index>=0?fullwidth[index]:char;
+ }).join('');
+ const title=truncateTitle(mapped,TITLE_LIMIT).replace(/[. ]+$/g,'');
+ if(/^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(title))return '视频 '+truncateTitle(title,TITLE_LIMIT-3).trimEnd();
+ return title||fallback;
 }
 
 export async function allocateExportFolder(requestedOutput?:string,resume=false,fallbackName='battle',root=EXPORTS):Promise<{folderName:string;folder:string}>{
+ if(requestedOutput!==undefined&&typeof requestedOutput!=='string')throw Error('视频标题须为文字');
  await mkdir(root,{recursive:true});
- const entries=await readdir(root,{withFileTypes:true});
- const dirs=entries.filter(e=>e.isDirectory()).map(e=>e.name);
- let maxIdx=0;
- for(const name of dirs){
-  const m=/^(\d+)-/.exec(name);
-  if(m){const n=Number(m[1]);if(Number.isInteger(n)&&n>maxIdx)maxIdx=n;}
+ const title=normalizeVideoTitle(requestedOutput??'',normalizeVideoTitle(fallbackName));
+ if(resume){
+  const folderName=requestedOutput??title;
+  if(!folderName||folderName.startsWith('.')||/[\\/:*?"<>|\x00-\x1f]/.test(folderName)||/[. ]$/.test(folderName))throw Error('续导需要完整导出目录名');
+  const folder=resolve(root,folderName);
+  if(!(await stat(folder).catch(error=>{if(error.code!=='ENOENT')throw error;}))?.isDirectory())throw Error('找不到续导目录：'+folderName);
+  return{folderName,folder};
  }
- const safeFallback=sanitizeFolderLabel(fallbackName,'battle');
- const rawName=requestedOutput?sanitizeFolderLabel(requestedOutput,safeFallback):safeFallback;
- if(resume&&requestedOutput){
-  if(dirs.includes(rawName))return{folderName:rawName,folder:resolve(root,rawName)};
-  const matches=dirs.filter(d=>d.endsWith('-'+rawName));
-  if(matches.length>1)throw Error('Several exports match; resume with the full numbered folder name');
-  if(matches.length)return{folderName:matches[0],folder:resolve(root,matches[0])};
- }
- const stripped=rawName.replace(/^\d+-/,'')||safeFallback;
- let folderName=/^\d+-/.test(rawName)?rawName:String(++maxIdx)+'-'+stripped;
- for(;;){
+ for(let number=1;;number++){
+  const suffix=number===1?'':` (${number})`;
+  const folderName=truncateTitle(title,TITLE_LIMIT-suffix.length).trimEnd()+suffix;
   const folder=resolve(root,folderName);
   try{await mkdir(folder);return{folderName,folder};}
   catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
-  folderName=String(++maxIdx)+'-'+stripped;
  }
 }

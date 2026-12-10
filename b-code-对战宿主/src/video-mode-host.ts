@@ -22,7 +22,7 @@ export interface PreparedVideo {
  view?:ViewSettings;
  identity:unknown;
  /** Write the browser-readable payload once for all lanes. Null selects a bundled scene. */
- stage(folder:string):Promise<string|null>;
+ stage(folder:string,title:string):Promise<string|null>;
  needsReplay?(frame:FrameConfig):boolean;
  openLane?(url:string):ExportLaneService;
  fingerprint:{files:string[];directories?:string[];viewerEntry?:string;backend?:string;trafficRevision?:string};

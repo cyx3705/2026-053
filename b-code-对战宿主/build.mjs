@@ -54,6 +54,10 @@ const browserOptions = {
   format: 'esm',
   target: 'es2022',
   sourcemap: true,
+  define: {
+    NOMOS_MAPLAB_LOGO: JSON.stringify('data:image/svg+xml;base64,' +
+      (await readFile(resolve(coreRoot, 'z-MapLab账号/logo.svg'))).toString('base64')),
+  },
 };
 const split = await build({
   ...browserOptions,

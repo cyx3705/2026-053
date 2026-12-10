@@ -28,12 +28,12 @@ if((action==='export'||action==='compile')&&(hasFlag('--help')||hasFlag('-h'))){
   --workers <整数>    设置并行路数上限（1 至 9），宿主按可用内存自动分配
   --skip-intro        从 0 秒开始时跳过片头
   --no-cover          只导出视频
-  --output <名称>     在 z-剧本与视频导出 下另建编号目录
+  --output <标题>     统一视频标题，决定目录、成片、封面与投稿名称
   --resume            搭配 --output <已有目录>，继续相同输入及设置的中断任务
   --project <JSON文件> 读取含 modeId、schemaVersion 和 payload 的视频项目
   --config <JSON文件> 从文件读取整套导出设置，可另用 --script 或 --project 指定输入
   --port <端口>       本机宿主端口，默认 8053
-成功后打印 combined.mp4 路径。分段帧数、耗时和渲染页编号见同目录 render-report.json。`);
+成功后打印同名 MP4 路径。分段帧数、耗时和渲染页编号见同目录 render-report.json。`);
  process.exit(0);
 }
 const h=action==='validate:script'?null:await health();

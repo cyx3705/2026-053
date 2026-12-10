@@ -48,7 +48,7 @@ const biliFolderSel=document.createElement('select'),biliRefreshFolders=node('bu
 const biliFolderWrap=node('div',undefined,'row');biliFolderSel.style.flex='1';biliFolderWrap.append(biliFolderSel,biliRefreshFolders);
 makeInputField('已导出的 2K 视频目录 (z-剧本与视频导出)',biliFolderWrap);
 const biliFixedInfo=node('p','固定分类：含虚构演绎内容 · 游戏 · Nomos/架空世界观等（标题直接复用视频标题）','status');
-const biliCoverIn=document.createElement('input');biliCoverIn.type='text';biliCoverIn.placeholder='留空默认截取视频第一帧 (cover.jpg)';
+const biliCoverIn=document.createElement('input');biliCoverIn.type='text';biliCoverIn.placeholder='留空使用成片同名封面';
 makeInputField('视频封面（可选）',biliCoverIn);
 const biliDescIn=document.createElement('textarea');biliDescIn.rows=4;biliDescIn.placeholder='自动从剧本战况节点生成简介';
 makeInputField('简介',biliDescIn);
@@ -92,7 +92,7 @@ function paint(s:ViewerSnapshot){
  }
  visible.querySelectorAll<HTMLElement>('[data-text]').forEach(n=>{const text=s.text[n.dataset.text!]||'';if(n.textContent!==text)n.textContent=text;});
  visible.querySelectorAll<HTMLButtonElement>('[data-action]').forEach(b=>{
-  const a=b.dataset.action;b.disabled=s.busy||(['frontFocus','frontSave','frontReset','frontLeave'].includes(a!)&&!s.combat.loaded);
+  const a=b.dataset.action;b.disabled=s.busy||(['frontFocus','frontSave'].includes(a!)&&!s.combat.loaded);
   if(a==='frontPlay')b.textContent=s.combat.playing?'暂停':'播放';
  });
  visible.querySelectorAll<HTMLInputElement>('[data-seek]').forEach(n=>{n.disabled=!s.combat.loaded;n.max=String(s.combat.duration);if(document.activeElement!==n)n.value=String(s.combat.time);n.parentElement!.style.setProperty('--fill',Number(n.value)/Math.max(1,s.combat.duration)*100+'%');});

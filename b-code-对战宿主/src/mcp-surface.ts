@@ -19,7 +19,7 @@ import {fetchHostHealth,ensureHostHandle,type HostHandle} from './host-client.js
 import {getBilibiliQrPath} from './bilibili.js';
 import {workflowCommands as command} from '../contracts/workflow-commands.js';
 import {workflowHandlers} from './workflow-commands.js';
-import {coverPathFor4x3,previousExportSettings,readExportPage,readRenderSummary} from './export-directory.js';
+import {coverPathFor4x3,findExportMedia,previousExportSettings,readExportPage,readRenderSummary} from './export-directory.js';
 import type {Tasks} from './tasks.js';
 import {EXPORTS,ROOT,RUNTIME} from './paths.js';
 import {ScriptInputError} from './script-input.js';
@@ -44,7 +44,7 @@ async function completedExportDetails(task:TaskInfo|undefined){
  if(task?.kind!=='export'||task.state!=='completed'||!task.output)return {};
  const folder=dirname(task.output);
  const result=task.result as {coverPath?:string;coverPath4x3?:string;coverMode?:string;coverTime?:number}|undefined;
- const coverPath=result?.coverPath??join(folder,'cover.jpg');
+ const coverPath=result?.coverPath??findExportMedia(folder).coverPath;
  const coverPath4x3=result?.coverPath4x3??coverPathFor4x3(coverPath);
  const cover=existsSync(coverPath);
  return {cover,coverPath:cover?coverPath:undefined,coverPath4x3:cover&&existsSync(coverPath4x3)?coverPath4x3:undefined,

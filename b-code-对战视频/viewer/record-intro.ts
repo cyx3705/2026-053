@@ -1,11 +1,7 @@
-/* Cinematic 2K recording intro, one continuous take (no holds, no cuts):
- * 3D spherical Earth floating in deep space + centered Nomos wordmark -> wordmark glides into the top-left card
- * while the camera dives through the atmosphere into Europe -> warring-country showcase passed in flight ->
- * lands C2-continuously on the exact battle follow camera at pitch=0, bearing=0 for a seamless handoff. */
+/* Camera motion for the recorded opening and ending. */
 import type {Bounds,Camera,MapState,Scene} from '../contracts/battle-types.js';
 import {BATTLE_INTRO_DURATION} from '../contracts/video-timing.js';
-import {drawMapHud} from '../../../2026-052-NomosCore/b-code-图引擎/src/map-hud.js';
-import {DEG,clamp,lonLatToMercator,mercatorToLonLat,wrapLon,type GlobeFrame} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
+import {DEG,mercatorToLonLat,type GlobeFrame} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
 
 export interface IntroGlobePose extends Camera {
  lon:number;
@@ -20,9 +16,6 @@ export const INTRO_DURATION=BATTLE_INTRO_DURATION;
 /** Duration of the post-war ending showcase appended to every exported battle video. */
 export const OUTRO_DURATION=4;
 const OUTRO_MOVE_DURATION=2.0;
-/** Moment the camera frames both warring countries under the full white backdrop (cover snapshots use ~4.55s). */
-export const INTRO_SHOWCASE_TIME=4.3;
-
 const clamp01=(x:number)=>Math.max(0,Math.min(1,x));
 // Quintic smootherstep (C2 continuous): zero velocity & acceleration at phase ends for calm, steady motion.
 const ease=(x:number)=>{const t=clamp01(x);return t*t*t*(t*(t*6-15)+10);};
@@ -229,15 +222,6 @@ export function followCamera(sceneBounds:Bounds,frontBounds:Bounds|null,rw:numbe
  return{x:(fb[0]+fb[2])/2,y:(fb[1]+fb[3])/2,scale};
 }
 
-// Global progress profile Q(u): velocity w(u)=(c+u^2)(1-u)^3 -> gentle non-zero opening drift, single speed peak (~u=0.4),
-// then one long uninterrupted deceleration ending with zero velocity, acceleration and jerk (soft C2 landing).
-const DRIFT=0.006;
-const W1=DRIFT/4+1/60;
-function progress(u:number){
- const x=clamp01(u),c=DRIFT,x2=x*x,x3=x2*x,x4=x3*x;
- return(c*x-1.5*c*x2+c*x3-c*x4/4+x3/3-0.75*x4+0.6*x4*x-x4*x2/6)/W1;
-}
-
 // Fixed-point zoom: position moves linearly in (non-log) scale so one world point stays put on screen -> pure "dolly", no sideways slide.
 function fixedPointAt(a:Camera,b:Camera,s:number){
  const ds=b.scale-a.scale;
@@ -257,152 +241,17 @@ export function computeOutroCamera(outroT:number,startCam:Camera,overviewCam:Cam
  return{x:p.x,y:p.y,scale:s};
 }
 
-export function computeIntroCamera(
- introT:number,
- europeBounds:Bounds,
- sceneBounds:Bounds,
- frontBounds:Bounds,
- rw:number,
- rh:number,
- endCamera?:Camera|null,
- peacetime=false,
- openingBounds?:Bounds|null
-):Camera{
- const euSpanX=(europeBounds[2]-europeBounds[0])*0.88;
- const camE=openingBounds?fitBoundsCamera(openingBounds,rw,rh,1.65,140000):
-  {x:(europeBounds[0]+europeBounds[2])/2,y:europeBounds[1]+(europeBounds[3]-europeBounds[1])*0.46,scale:euSpanX/rw};
- const camC=fitBoundsCamera(openingBounds??sceneBounds,rw,rh,1.24,220000);
- const camF:Camera=endCamera?{...endCamera}:followCamera(sceneBounds,frontBounds,rw,rh);
- if(introT>=INTRO_DURATION)return camF;
- const lnE=Math.log(Math.max(1e-6,camE.scale)),lnC=Math.log(Math.max(1e-6,camC.scale)),lnF=Math.log(Math.max(1e-6,camF.scale));
- const span=lnF-lnE;
- const q=progress(introT/INTRO_DURATION);
- const hasMid=!peacetime&&span<-0.3&&lnC<lnE-0.15&&lnC>lnF+0.1;
- if(!hasMid){
-  const ln=lnE+span*q,s=Math.exp(ln);
-  const p=Math.abs(span)>0.05?fixedPointAt(camE,camF,s):{x:lerp(camE.x,camF.x,q),y:lerp(camE.y,camF.y,q)};
-  return{x:p.x,y:p.y,scale:s};
- }
- // Two-phase C1 spline on q in [0,1] passing right through camC at q1 = progress(INTRO_SHOWCASE_TIME / INTRO_DURATION):
- // Leg 1 [0..q1]: fixed-point dolly from camE -> camC; Leg 2 [q1..1]: fixed-point dolly from camC -> camF.
- // Because q(t) already has zero velocity & acceleration at t=INTRO_DURATION, landing on camF is C2-continuous with zero stall.
- const q1=progress(INTRO_SHOWCASE_TIME/INTRO_DURATION);
- const r1=(lnC-lnE)/span;
- // Tangent dr/dq at q1 chosen so log-scale rate is continuous across the showcase midpoint.
- const m1=Math.max(0.25,Math.min(2.2,Math.min(r1/Math.max(1e-6,q1),(1-r1)/Math.max(1e-6,1-q1))));
- const hermite=(u:number,p0:number,p1:number,v0:number,v1:number)=>{
-  const u2=u*u,u3=u2*u;
-  return(2*u3-3*u2+1)*p0+(u3-2*u2+u)*v0+(-2*u3+3*u2)*p1+(u3-u2)*v1;
- };
- let r:number;
- if(q<=q1){
-  const u=q/Math.max(1e-6,q1);
-  r=hermite(u,0,r1,r1,m1*q1);
- }else{
-  const u=(q-q1)/Math.max(1e-6,1-q1);
-  r=hermite(u,r1,1,m1*(1-q1),1-r1);
- }
- const ln=lnE+span*r,s=Math.exp(ln);
- // Smoothly hand over fixed-point anchor around q1 so both countries are centered at INTRO_SHOWCASE_TIME (4.3s..4.55s).
- const b=ease((q-(q1-0.14))/0.28);
- const a1=fixedPointAt(camE,camC,s),a2=fixedPointAt(camC,camF,s);
- return{x:lerp(a1.x,a2.x,b),y:lerp(a1.y,a2.y,b),scale:s};
+const INTRO_START_PITCH = 20 * DEG;
+const INTRO_START_SCALE = 1.16;
+
+export function computeIntroCamera(introTime:number,endCamera:Camera):Camera{
+ const settle=ease(introTime/INTRO_DURATION);
+ return {...endCamera,scale:endCamera.scale*lerp(INTRO_START_SCALE,1,settle)};
 }
 
-function fixedLonLatAt(lonA:number,latA:number,sA:number,lonB:number,latB:number,sB:number,s:number){
- const ds=sB-sA;
- if(Math.abs(ds)<sA*1e-6)return{lon:lonB,lat:latB};
- const k=clamp01((s-sA)/ds);
- return{lon:wrapLon(lonA+wrapLon(lonB-lonA)*k),lat:lerp(latA,latB,k)};
-}
-
-/** Globe intro centered on the opening subject when available, leveling before it lands on the first scene camera. */
-export function computeIntroGlobePose(
- introT:number,
- europeBounds:Bounds,
- sceneBounds:Bounds,
- frontBounds:Bounds,
- rw:number,
- rh:number,
- endCamera?:Camera|null,
- peacetime=false,
- openingBounds?:Bounds|null
-):IntroGlobePose{
- const camC=fitBoundsCamera(openingBounds??sceneBounds,rw,rh,1.24,220000);
- const camF:Camera=endCamera?{...endCamera}:followCamera(sceneBounds,frontBounds,rw,rh);
- const llC=mercatorToLonLat(camC.x,camC.y);
- const llF=mercatorToLonLat(camF.x,camF.y);
- if(introT>=INTRO_DURATION)return{x:camF.x,y:camF.y,scale:camF.scale,lon:llF.lon,lat:llF.lat,pitch:0,bearing:0};
-
- const euSpanX=(europeBounds[2]-europeBounds[0])*0.88;
- const startScale=openingBounds?fitBoundsCamera(openingBounds,rw,rh,1.65,140000).scale:Math.max(euSpanX/rw,19000000/Math.max(1,rh));
- const startPitch=(openingBounds?9:22)*DEG;
- const startBearing=(openingBounds?-6:-14)*DEG;
-
- const lnG=Math.log(Math.max(1e-6,startScale));
- const lnC=Math.log(Math.max(1e-6,camC.scale));
- const lnF=Math.log(Math.max(1e-6,camF.scale));
- const span=lnF-lnG;
- const q=progress(introT/INTRO_DURATION);
- const hasMid=!peacetime&&span<-0.3&&lnC<lnG-0.15&&lnC>lnF+0.1;
- const anchorLL=hasMid?llC:llF;
- const startLon=openingBounds?llC.lon:wrapLon(anchorLL.lon-16*DEG);
- const startLat=openingBounds?llC.lat:clamp(anchorLL.lat-18*DEG,-24*DEG,32*DEG);
-
- let s:number,lon:number,lat:number;
- if(!hasMid){
-  s=Math.exp(lnG+span*q);
-  const ll=Math.abs(camF.scale-startScale)>Math.max(startScale,camF.scale)*1e-3
-   ?fixedLonLatAt(startLon,startLat,startScale,llF.lon,llF.lat,camF.scale,s)
-   :{lon:wrapLon(startLon+wrapLon(llF.lon-startLon)*q),lat:lerp(startLat,llF.lat,q)};
-  lon=ll.lon;lat=ll.lat;
- }else{
-  const q1=progress(INTRO_SHOWCASE_TIME/INTRO_DURATION);
-  const r1=(lnC-lnG)/span;
-  const m1=Math.max(0.25,Math.min(2.2,Math.min(r1/Math.max(1e-6,q1),(1-r1)/Math.max(1e-6,1-q1))));
-  const hermite=(u:number,p0:number,p1:number,v0:number,v1:number)=>{
-   const u2=u*u,u3=u2*u;
-   return(2*u3-3*u2+1)*p0+(u3-2*u2+u)*v0+(-2*u3+3*u2)*p1+(u3-u2)*v1;
-  };
-  let r:number;
-  if(q<=q1){
-   const u=q/Math.max(1e-6,q1);
-   r=hermite(u,0,r1,r1,m1*q1);
-  }else{
-   const u=(q-q1)/Math.max(1e-6,1-q1);
-   r=hermite(u,r1,1,m1*(1-q1),1-r1);
-  }
-  s=Math.exp(lnG+span*r);
-  const b=ease((q-(q1-0.14))/0.28);
-  const a1=fixedLonLatAt(startLon,startLat,startScale,llC.lon,llC.lat,camC.scale,s);
-  const a2=fixedLonLatAt(llC.lon,llC.lat,camC.scale,llF.lon,llF.lat,camF.scale,s);
-  lon=wrapLon(a1.lon+wrapLon(a2.lon-a1.lon)*b);
-  lat=lerp(a1.lat,a2.lat,b);
- }
-
- const tiltU=1-ramp(introT,0.2,3.55);
- const merc=lonLatToMercator(lon,lat);
- return{
-  x:merc.x,
-  y:merc.y,
-  scale:s,
-  lon,
-  lat,
-  pitch:startPitch*tiltU,
-  bearing:startBearing*tiltU
- };
-}
-
-export function drawIntroHUD(
- ctx:CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D,
- rcam:Camera,
- rw:number,
- rh:number,
- introT:number,
- simTime:number,
- subtitle='',
- groundScaleOverride?:number,
- clockLabel?:string
-){
- return drawMapHud(ctx,rcam,rw,rh,introT>=INTRO_DURATION?undefined:introT,simTime,subtitle,groundScaleOverride,clockLabel);
+/** Keep the same ground target while the viewing angle rises from 70° to nadir. */
+export function computeIntroGlobePose(introTime:number,endCamera:Camera):IntroGlobePose{
+ const cam=computeIntroCamera(introTime,endCamera);
+ const pitch=INTRO_START_PITCH*(1-ease(introTime/INTRO_DURATION));
+ return {...cam,...mercatorToLonLat(cam.x,cam.y),pitch,bearing:0};
 }

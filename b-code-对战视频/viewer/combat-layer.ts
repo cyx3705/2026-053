@@ -1,7 +1,7 @@
 import type {arbitrationPanel} from './arbitration.js';
 import type {MapDiplomacy} from './map-diplomacy.js';
 /* Interactive neighbor-combat layer: manages country selection, GPU country fills, 2560x1440 2K workflow MP4 export trigger, and post-demo border restoration. */
-import {INTRO_DURATION,computeIntroCamera} from './record-intro.js';
+import {computeIntroCamera,followCamera} from './record-intro.js';
 import {COMBAT_SIDE_TIERS,countryRGB} from './combat-colors.js';
 import type {SettlementMap} from './settlement-map.js';
 import type {PackedCountries} from '../../../2026-052-NomosCore/b-code-图引擎/src/country-geometry.js';
@@ -27,7 +27,6 @@ export interface RecordHost{
  renderFrame:(ctx:CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D,camera:{x:number;y:number;scale:number},w:number,h:number,introTime?:number)=>void;
  getFrontBounds:()=>[number,number,number,number]|null;
  getSceneBounds:()=>[number,number,number,number]|null;
- getEuropeBounds?:()=>[number,number,number,number]|null;
  isFrameReady?:()=>boolean;
  arbitrationFrozen?:()=>boolean;
  onIntroProgress?:(inIntro:boolean)=>void;
@@ -62,6 +61,8 @@ export interface RecordHost{
  pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void}>();
  layerVisible=false;
  panel:HTMLElement;message:HTMLElement;recordButton:HTMLButtonElement;exportButton:HTMLButtonElement;exportResults:HTMLElement;diplomacyPage:HTMLElement;timer?:ReturnType<typeof setInterval>;
+ private exportTitleInput:HTMLInputElement;
+ private exportSceneTitle?:string;
  recorder:MediaRecorder;stream:MediaStream;recordCanvas:HTMLCanvasElement|OffscreenCanvas;chunks:Blob[]=[];recordFrame=0;recordBytes=0;recordedAt=0;recordedElapsed=0;recording=false;recordPaused=false;recordStatus='';exportFolder='';exportTimer:ReturnType<typeof setInterval>|null=null;
  recordWorker:Worker|null=null;recordFrameIndex=0;recordPendingBitmap=false;recordIntroTime=0;
  recordCamera:{x:number;y:number;scale:number}={x:0,y:0,scale:1000};
@@ -124,7 +125,7 @@ export interface RecordHost{
   const orders=toolGroup(controlPage,'orders'),parameters=toolGroup(controlPage,'field');
   const scenes=toolGroup(playbackPage,'scene','场景与导出'),transport=toolGroup(playbackPage,'playback');
   const contours=toolGroup(fractalPage,'fractal');
-  const actionButton=(name:'frontReset'|'frontFocus'|'frontLeave',label:string)=>{
+  const actionButton=(name:'frontFocus',label:string)=>{
    const button=document.createElement('button');button.type='button';button.textContent=label;button.dataset.action=name;button.dataset.battleTool=name;
    button.onclick=()=>void this.execute({kind:'action',name}).catch(e=>{this.error=e.message;this.update();});
    return button;
@@ -154,7 +155,13 @@ export interface RecordHost{
   this.recordButton=this.createRecordButton();
   this.exportButton=document.createElement('button');this.exportButton.type='button';this.exportButton.textContent='导出视频';
   this.exportButton.onclick=()=>void this.exportVideo();
-  playbackActions.append(this.recordButton,this.createPlaybackButton(),actionButton('frontReset','重置交战'),actionButton('frontLeave','结束交战'));
+  this.exportTitleInput=document.createElement('input');
+  this.exportTitleInput.type='text';this.exportTitleInput.maxLength=80;
+  this.exportTitleInput.placeholder='默认使用剧本标题';
+  const exportTitleLabel=document.createElement('label');
+  exportTitleLabel.className='battle-video-title';
+  exportTitleLabel.append('视频标题',this.exportTitleInput);
+  playbackActions.append(this.recordButton,this.createPlaybackButton());
   this.exportResults=document.createElement('div');this.exportResults.className='choice-row';
   const liveButton=document.createElement('button');liveButton.type='button';liveButton.id='liveLink';liveButton.className='choice';
   liveButton.textContent='共享推演';liveButton.hidden=true;liveButton.setAttribute('aria-controls','viewport');liveButton.setAttribute('aria-pressed','false');
@@ -204,7 +211,7 @@ export interface RecordHost{
   };
   this.scenarioLoadBtn.dataset.battleTool='load';const sceneActions=document.createElement('div');sceneActions.className='scene-actions';
   sceneActions.append(this.scenarioLoadBtn,liveButton,this.exportButton);
-  scenes.append(sceneActions,file,this.exportResults);
+  scenes.append(exportTitleLabel,sceneActions,file,this.exportResults);
 
   // Page 3: 战线样式
   const arrowsWidget=controlWidget(controls.find(c=>c.key==='arrows')!,value=>void this.execute({kind:'setting',key:'arrows',value} as PanelCommand).catch(e=>{this.error=e.message;this.update();}));
@@ -580,6 +587,12 @@ export interface RecordHost{
   const a=this.get(this.selected),b=this.get(this.opponent);
   const frozen=!!this.recordHost?.arbitrationFrozen?.();
   this.exportButton.disabled=this.busy||this.saving||!s.combat.loaded||frozen;
+  this.exportTitleInput.disabled=this.exportButton.disabled;
+  const sceneTitle=s.combat.loaded?s.combat.title:undefined;
+  if(sceneTitle!==this.exportSceneTitle){
+   this.exportSceneTitle=sceneTitle;
+   this.exportTitleInput.value=sceneTitle??'';
+  }
   this.exportButton.textContent=this.saving?'正在处理…':'导出视频';
   if((!s.combat.active||frozen)&&this.toolMode!=='none'){this.toolMode='none';this.onModeReset?.();}
   const ordersDisabled=!s.combat.active||this.busy||this.saving||frozen;
@@ -625,7 +638,7 @@ export interface RecordHost{
     b.disabled=this.busy||this.saving||frozen;
     return;
    }
-   b.disabled=this.busy||this.saving||(!s.combat.loaded&&!s.combat.active&&!(act==='frontLeave'&&this.layerVisible));
+   b.disabled=this.busy||this.saving||(!s.combat.loaded&&!s.combat.active);
    if(act==='frontPlay'){
     b.textContent=s.combat.playing?'暂停':'播放';
     b.disabled=this.busy||this.saving||this.seeking||frozen||(!s.combat.loaded&&!s.combat.active);
@@ -785,10 +798,9 @@ export interface RecordHost{
   const w=1920,h=1080;
   const fb=this.recordHost?.getFrontBounds()||this.recordHost?.getSceneBounds()||[0,0,100000,100000];
   const sb=this.recordHost?.getSceneBounds()||fb;
-  const eb=this.recordHost?.getEuropeBounds?.()||[-3757032,2504688,6261721,12523442];
   this.recordIntroTime=0;
-  const cam=computeIntroCamera(0,eb,sb,fb,w,h);
-  const frontCam=computeIntroCamera(INTRO_DURATION,eb,sb,fb,w,h);
+  const frontCam=followCamera(sb,fb,w,h);
+  const cam=computeIntroCamera(0,frontCam);
   this.recordCamera={...cam};this.targetCamera={...frontCam};this.camVel={x:0,y:0,lnScale:0};this.lastRecordTick=performance.now();
  }
  startRecording(){
@@ -820,7 +832,8 @@ export interface RecordHost{
   this.recordStatus='⏳ 正在提交工作流 2K MP4 编译任务到 z-剧本与视频导出…';
   this.update();
   try{
-   const res=await apiFetch('/tasks/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script,output:script.meta.title,width:script.meta.resolution[0],height:script.meta.resolution[1],fps:script.meta.fps})});
+   const output=this.exportTitleInput.value.trim()||undefined;
+   const res=await apiFetch('/tasks/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script,output,width:script.meta.resolution[0],height:script.meta.resolution[1],fps:script.meta.fps})});
    const task=await res.json() as {id:string;error?:string};
    if(!res.ok)throw Error(task.error||'提交导出任务失败');
    await new Promise<void>((resolveTask,rejectTask)=>{
@@ -840,7 +853,7 @@ export interface RecordHost{
        const parts=cur.output.split(/[/\\]/);
        const folderName=parts[parts.length-2]||'battle';
        this.exportFolder=folderName;
-       this.recordStatus=`✅ MP4 已导出至 z-剧本与视频导出/${folderName}/combined.mp4`;
+       this.recordStatus=`✅ MP4 已导出至 z-剧本与视频导出/${folderName}/${parts.at(-1)}`;
        resolveTask();
       }else{
        rejectTask(Error(cur.message||'导出任务失败'));

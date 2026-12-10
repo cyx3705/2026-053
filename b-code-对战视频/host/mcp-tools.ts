@@ -291,7 +291,7 @@ export const battleToolHandlers:Record<BattleCommand,(args:any,context:BattleToo
   return{content:[{type:'text',text:JSON.stringify({...page,countries:rows.map(c=>({id:c.id,zh:c.zhName,nb:c.neighbors}))})}]};
  },
  async nomos_start_battle(args,{director}){
-  const {fieldStrength:_fs,temperature:_t,temperatureMin:_tmin,surgeKm:_sk,camera:_cam,overlay:_ov,previewWidth:_pw,includeImage:_img,events:_ev,situation:_sit,...safeArgs}=args??{};
+  const {fieldStrength:_fs,temperature:_t,temperatureMin:_tmin,surgeKm:_sk,camera:_cam,overlay:_ov,previewWidth:_pw,includeImage:_img,situation:_sit,...safeArgs}=args??{};
   const res=await director.startBattle({...safeArgs,overlay:false,includeImage:false});
   return{
    content:[

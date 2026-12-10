@@ -8,13 +8,7 @@ import {isVideoFileInput,resolveInputPath} from '../../b-code-对战宿主/src/v
 import type {ExportLaneService,VideoHostMode} from '../../b-code-对战宿主/src/video-mode-host.js';
 import {applyCurrentBattleRules,BATTLE_TERRAIN_LAYERS,battleScriptForStorage,normalizeBattleScript,parseBattleScript,viewerSettingsToDefaults} from '../contracts/battle-script.js';
 import type {BattleScript} from '../contracts/battle-script.js';
-import type {ViewSettings} from '../../b-code-对战宿主/contracts/index.js';
-
-/* A script render lights itself from its own bounds (explicit `sunLon` still
-   wins); it must not inherit the sun a live session left in viewer settings. */
-function scriptLightingView(script:BattleScript):Partial<ViewSettings>{
- return script.meta.view?.sunLon!==undefined?{}:{sunLonFromScene:true};
-}
+import {BATTLE_DUSK_RENDER_VIEW} from '../contracts/terminator.js';
 
 async function inputScript(input:unknown,sourceFile?:string){
  if(isVideoFileInput(input)){
@@ -79,15 +73,16 @@ export const battleVideoMode:VideoHostMode={
    resolution:script.meta.resolution,
    includeIntro:script.meta.includeIntro!==false,
    includeOutro:true,
-   view:{...script.meta.view,...scriptLightingView(script),layers:{...BATTLE_TERRAIN_LAYERS,...script.meta.view?.layers}},
-   persistedView:{...persisted.view,sunLon:undefined},
-   identity:script,
+   view:{globeAtmosphere:true,...script.meta.view,layers:{...BATTLE_TERRAIN_LAYERS,...script.meta.view?.layers}},
+   persistedView:{...persisted.view,sunLon:undefined,...BATTLE_DUSK_RENDER_VIEW},
+   identity:{...script,meta:{...script.meta,title:undefined}},
    fingerprint:{files,viewerEntry:'battle-viewer.js',backend,trafficRevision:script.meta.trafficRevision},
    openLane:url=>openBattleLane(url,backend),
    needsReplay:frame=>!frame.camera,
-   async stage(folder){
-    await writeBattleScriptFile(join(folder,'compiled-script.nomos'),script);
-    await writeFile(join(folder,'compiled-script.json'),JSON.stringify(battleScriptForStorage(script)),'utf8');
+   async stage(folder,title){
+    const staged={...script,meta:{...script.meta,title}};
+    await writeBattleScriptFile(join(folder,'compiled-script.nomos'),staged);
+    await writeFile(join(folder,'compiled-script.json'),JSON.stringify(battleScriptForStorage(staged)),'utf8');
     return 'compiled-script.json';
    },
    soundtrack:script.music?.length?async(output,times,signal)=>{

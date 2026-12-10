@@ -1,3 +1,5 @@
+import {MIN_AI_CITY_TARGETS,MIN_AI_ROUND_EVENTS} from './director.js';
+
 export const battleMcpTool='nomos_battle';
 
 // A battle MCP operation can expose several map commands through its arguments.
@@ -17,7 +19,6 @@ const {orders,timeline,faction,provinces,counties,cut}=battleMcpCommands;
 export const battleCommandTools:Readonly<Record<string,readonly string[]>>={
  city:[orders],
  seek:[timeline],
- frontReset:[timeline],
  faction:[faction],
  peace:[battleMcpCommands.peace],
  armistice:[provinces],
@@ -32,9 +33,8 @@ export const battleCommandTools:Readonly<Record<string,readonly string[]>>={
 
 /** Parameter choices narrowing a batch tool to the operation named in a table row. */
 export const battleCommandHints:Readonly<Record<string,string>>={
- city:'在 attacks 中填写目标城市名与战报标题，支持一轮指定 1..N 个城市。',
+ city:`在 attacks 中填写目标城市名和可选战报。AI 每轮至少推进 ${MIN_AI_CITY_TARGETS} 座城市、展示 ${MIN_AI_ROUND_EVENTS} 条事件，手动点击可单独发起一个城市的推进。`,
  seek:'seekTo 指定要回看的战局秒数，保留后续指令。',
- frontReset:'共享战局使用 rewindTo: 0，回到起点并截断后续编辑。',
  faction:'使用 action="assign"，red、blue 填本次要归入两方的国家 ID，未列出的国家保持原阵营。战中整批同时生效。declaration 指定同步宣战的发起方，双方都须列出。带割地条件的改盟使用 begin、preview，再用 nomos_finish_settlement 定稿。',
  peace:'country 指定参战国，reason 可选 peace 或 surrender。用 nomos_settlement_status 查看草案，nomos_finish_settlement 确认或取消。',
  armistice:'用 nomos_redraw_provinces 打开省级停战草案。',

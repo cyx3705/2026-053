@@ -44,7 +44,7 @@ export class Tasks{
       const cover=await generateExportCover({videoPath:video,folder:basename(dirname(video)),mode:coverMode,hostUrl:this.url},controller.signal,page);
       info.result={videoPath:video,coverPath:cover.coverPath,coverPath4x3:cover.coverPath4x3,coverMode:cover.modeUsed,coverTime:cover.coverTime};
      }catch{controller.signal.throwIfAborted();}
-    },async(firstClip,folder,outputPath,page)=>{
+    },expCfg.generateCover===false?undefined:async(firstClip,folder,outputPath,page)=>{
      prepared=await generateExportCover({videoPath:firstClip,folder:basename(folder),outputPath,mode:coverMode,hostUrl:this.url},controller.signal,page);
      return prepared;
     });

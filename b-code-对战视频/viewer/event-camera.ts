@@ -101,7 +101,7 @@ class EventCameraAdjustments{
  constructor(private readonly outline?:DeclarationOutline){}
 
  private target(shot:ShotGroup,base:Camera,view:Viewport){
-  const camEvents=shot.events.filter(event=>event.id!=='auto-war-decl'&&event.id!=='auto-settlement');
+  const camEvents=shot.events.filter(event=>event.id!=='auto-settlement');
   if(!camEvents.length)return;
   const camSites=camEvents.flatMap(event=>{
    const s=[event.point,...(event.origins??[]),...(event.targets??[])];

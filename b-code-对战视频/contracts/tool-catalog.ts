@@ -13,8 +13,6 @@ export const battleToolCatalog: Record<keyof typeof battleToolGroups, {tab:strin
   ['frontPlay','播放 / 暂停','已有录制时间轴、剧本或战局时切换播放状态。'],
   ['frontSpeed','交战播放速度','在 0.5× 到 2× 之间调节；共享战局使用同一倍速。'],
   ['seek','交战时间','拖动时间轴回看，从选定时刻继续播放。'],
-  ['frontReset','重置交战','回到当前战局起点。'],
-  ['frontLeave','结束交战','结束本地交战；共享模式下退出当前推演。'],
 
  ]},
  output:{tab:'播放与场景',tools:[

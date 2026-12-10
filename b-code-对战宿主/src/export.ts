@@ -1,5 +1,5 @@
 import {allocateExportFolder} from './export-folder.js';
-import {coverPathFor4x3} from './export-directory.js';
+import {coverPathFor4x3,exportMediaPaths} from './export-directory.js';
 export {allocateExportFolder} from './export-folder.js';
 import {createHostMap} from '../../../2026-052-NomosCore/b-code-底座服务/contracts/host-map.js';
 import {createLaneEncoder,type LaneSegmentTimings} from './lane-encoder.js';
@@ -20,6 +20,7 @@ import {BATTLE_FIELD_BIN,DATA,EXPORTS,HOST,WEB,ROOT,COMPUTE,RUNTIME} from './pat
 import type {ExportConfig,FrameConfig,VideoRenderAPI,RenderMusicSegment,ViewSettings} from '../contracts/index.js';
 interface RecordFile {
  identity:string;
+ title:string;
  config:ExportConfig;
  format?:{start:number;duration:number;width:number;height:number;fps:number;view?:ViewSettings};
  streams?:{videoCodec:string;audioCodec:string|null};
@@ -207,9 +208,11 @@ export async function exportVideo(url:string,config:ExportConfig,signal:AbortSig
  const includeOutro=!config.skipOutro&&Boolean(prepared.includeOutro)&&start+duration>=scenarioDuration-1e-6;
  const endTime=start+duration;
  const {script:_script,project:_project,...jobSettings}=config;
- const identity=renderIdentity(mode.id,await fingerprint(prepared.fingerprint,signal),prepared.identity,
-  {baseView,start,duration,fps,width,height,includeIntro,includeOutro,workers:config.workers});
+ const inputs=await fingerprint(prepared.fingerprint,signal);
  const {folder}=await allocateExportFolder(config.output,!!config.resume,prepared.title);
+ const {title,videoPath:final,coverPath:targetCover}=exportMediaPaths(folder);
+ const identity=renderIdentity(mode.id,inputs,prepared.identity,
+  {title,baseView,start,duration,fps,width,height,includeIntro,includeOutro,workers:config.workers});
  let timingReport:RecordFile|undefined;
  const reference=config.timingReference;
  if(typeof reference==='string'&&reference&&!/[\\/:]/.test(reference)&&!reference.startsWith('.')){
@@ -222,14 +225,14 @@ export async function exportVideo(url:string,config:ExportConfig,signal:AbortSig
   }catch{/* A missing or incomplete report leaves the frame-count schedule in place. */}
  }
  const recordPath=join(folder,'render-report.json');
- let record:RecordFile={identity,modeId:mode.id,schemaVersion:1,clips:[],config:jobSettings,format:{start,duration,width,height,fps,view:baseView}};
+ let record:RecordFile={identity,title,modeId:mode.id,schemaVersion:1,clips:[],config:jobSettings,format:{start,duration,width,height,fps,view:baseView}};
  try{
   const previous=JSON.parse(await readFile(recordPath,'utf8')) as RecordFile;
   if(!config.resume)throw Error('Output exists; use resume or another output name');
   if(previous.identity!==identity)throw Error('Export inputs changed; use another output name');
   record=previous;
  }catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
- const staged=await prepared.stage(folder);
+ const staged=await prepared.stage(folder,title);
  const payloadUrl=staged?new URL('/exports/'+relative(EXPORTS,stagedPayloadPath(folder,staged)).split(/[\\/]/).map(encodeURIComponent).join('/'),url).href:null;
  record.payloadFile=staged;
 
@@ -241,7 +244,6 @@ export async function exportVideo(url:string,config:ExportConfig,signal:AbortSig
  const browserArgs=['--enable-webgl','--ignore-gpu-blocklist'];
  if(process.platform==='win32')browserArgs.push('--use-gl=angle','--use-angle=vulkan','--log-file='+join(RUNTIME,'chromium-export.log'));
  const work=join(folder,'.render-parts');
- const final=join(folder,'combined.mp4');
  const pendingCover=join(work,'cover.pending.jpg');
  const listPath=join(work,'clips.txt');
  const hasMusic=Boolean(prepared.soundtrack);
@@ -725,7 +727,7 @@ export async function exportVideo(url:string,config:ExportConfig,signal:AbortSig
   progress(0.99,'正在封装并校验成片');
   const muxStarted=performance.now();
   await run('ffmpeg',['-hide_banner','-loglevel','error','-y','-f','concat','-safe','0','-i',listPath,
-   ...audioInputs,'-c','copy','-movflags','+faststart',partial],signal);
+   ...audioInputs,'-c','copy','-metadata','title='+title,'-movflags','+faststart',partial],signal);
   record.streams=await validate(partial,total,true,hasMusic);
   timing.finalMuxValidateMs=Math.round(performance.now()-muxStarted);
   timing.wallMs=Math.round(performance.now()-exportStarted);
@@ -734,15 +736,14 @@ export async function exportVideo(url:string,config:ExportConfig,signal:AbortSig
   const preparedCover=await preparingCover;
   if(preparedCover){
    check(signal);
-   const target=join(folder,'cover.jpg');
    try{
     if(preparedCover.coverPath4x3){
-     const target4x3=coverPathFor4x3(target);
+     const target4x3=coverPathFor4x3(targetCover);
      await renameWithRetry(preparedCover.coverPath4x3,target4x3);
      coverPath4x3=target4x3;
     }
-    await renameWithRetry(pendingCover,target);
-    coverPath=target;
+    await renameWithRetry(pendingCover,targetCover);
+    coverPath=targetCover;
    }catch{check(signal);}
   }
   await cleanup();await afterVideo?.(final,coverPage,coverPath,coverPath4x3);

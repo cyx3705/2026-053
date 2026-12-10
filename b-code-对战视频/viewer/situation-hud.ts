@@ -1,8 +1,5 @@
-/* Unified WebGL2 surface-baked styled event text-box layout & renderer:
- * deterministic world-space non-overlapping placement across concurrent events,
- * epicenter pins, sibling leader stems, combat arrows, and cities on both 3D globe and flat map. */
+/* Places event labels around cities, combat arrows and the frontline on both globe and flat maps. */
 import {
-  EventSurface,
   drawStyledEventBoxCanvas,
   eventTextUnits,
   measureEventBoxSpan,
@@ -11,7 +8,6 @@ import {
   type CollisionDisc,
   type EventBoxStyle,
   type FrontlineSurfaceContext,
-  type SurfaceEventSpec,
 } from '../../../2026-052-NomosCore/b-code-图引擎/src/event-surface.js';
 import type { GlobeCamera, GlobeFrame } from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
 import type { Bounds, Camera, MapState, Point, ScenarioSituation } from '../contracts/battle-types.js';
@@ -38,6 +34,8 @@ export interface WorldCityObstacle {
 }
 
 type Rect = { x: number; y: number; w: number; h: number };
+export type CaptionOcclusion = Rect;
+type CaptionViewport = {camera: Camera; view: MapState; width: number; height: number; occlusions: readonly Rect[]};
 type WorldSeg = { x0: number; y0: number; x1: number; y1: number };
 type WorldDisc = { x: number; y: number; r: number };
 
@@ -65,8 +63,8 @@ export interface LockedWorldPose {
   worldDiscs: Array<{ x: number; y: number; r: number }>;
 }
 
-let sharedSurface: EventSurface | null = null;
-let surfaceUnavailable = false;
+const EVENT_BADGE_RADIUS = 12;
+const EVENT_BADGE_SLOT = EVENT_BADGE_RADIUS * 2 + 12;
 const poseMemory = new Map<string, LockedWorldPose>();
 const cityObstacleCache = new WeakMap<object, Rect>();
 let lastFrontlinePtsKey = '';
@@ -149,9 +147,6 @@ export function restoreEventPoses(poses: readonly [string, LockedWorldPose][]) {
 
 export function disposeEventSurface() {
   clearEventPoseCache();
-  sharedSurface?.dispose();
-  sharedSurface = null;
-  surfaceUnavailable = false;
 }
 
 export {resolveSituationBoxStyle};
@@ -248,13 +243,6 @@ function boundsCenter(b: Bounds | null | undefined): [number, number] | null {
   return [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
 }
 
-function fallbackSideNum(side?: ScenarioSituation['side']): -1 | 0 | 1 | null {
-  if (side === 'red') return -1;
-  if (side === 'blue') return 1;
-  if (side === 'neutral') return 0;
-  return null;
-}
-
 function sampleFallbackSideAt(wx: number, wy: number, ctx?: FrontlineSurfaceContext | null, fallback: -1 | 0 | 1 = 0): -1 | 0 | 1 {
   const m = ctx?.model;
   if (!m?.domain || !m.width || !m.height) return fallback;
@@ -336,78 +324,32 @@ function orderAnchorPoints(o: BattleOrderEntry): Array<[number, number]> {
   return pts;
 }
 
-function measureOrderSpanAndAxis(o: BattleOrderEntry): { span: number; vx: number; vy: number; prongCount: number; polySegs: number } {
-  let vx = 0, vy = 0, span = 0;
-  if (o.kind === 'pressure' || o.kind === 'encircle') {
-    if (o.point && o.target) {
-      vx = o.target[0] - o.point[0];
-      vy = o.target[1] - o.point[1];
-      span = Math.hypot(vx, vy);
-    }
-    const p = typeof o.pressure === 'number' ? o.pressure : 50;
-    return { span: Math.max(span, o.sectorMetres ?? (14000 + p * 120)), vx, vy, prongCount: 1, polySegs: 0 };
+function orderAxis(order: BattleOrderEntry): Point {
+  const delta = (from?: Point, to?: Point): Point => from && to ? [to[0] - from[0], to[1] - from[1]] : [0, 0];
+  if (order.kind === 'pressure' || order.kind === 'encircle') return delta(order.point, order.target);
+  if (order.kind === 'attack' || order.kind === 'defend') return delta(order.from, order.to);
+  if (order.kind === 'multi_attack') {
+    const vectors = order.vectors?.length ? order.vectors : (order.origins ?? []).map(from => ({from, to: order.target}));
+    return vectors.reduce<Point>(([x, y], vector) => {
+      const [dx, dy] = delta(vector.from, vector.to);
+      return [x + dx, y + dy];
+    }, [0, 0]);
   }
-  if (o.kind === 'attack' || o.kind === 'defend') {
-    if (o.from && o.to) {
-      vx = o.to[0] - o.from[0];
-      vy = o.to[1] - o.from[1];
-      span = Math.hypot(vx, vy);
-    }
-    return { span, vx, vy, prongCount: 1, polySegs: 0 };
-  }
-  if (o.kind === 'multi_attack') {
-    if (o.vectors?.length) {
-      for (const v of o.vectors) {
-        const dx = v.to[0] - v.from[0], dy = v.to[1] - v.from[1];
-        vx += dx; vy += dy;
-        span = Math.max(span, Math.hypot(dx, dy));
-      }
-      return { span, vx, vy, prongCount: o.vectors.length, polySegs: 0 };
-    }
-    if (o.origins?.length && o.target) {
-      for (const p of o.origins) {
-        const dx = o.target[0] - p[0], dy = o.target[1] - p[1];
-        vx += dx; vy += dy;
-        span = Math.max(span, Math.hypot(dx, dy));
-      }
-      const pts = orderAnchorPoints(o);
-      if (pts.length >= 2) {
-        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        for (const p of pts) {
-          if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
-          if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
-        }
-        span = Math.max(span, Math.hypot(x1 - x0, y1 - y0));
-      }
-      return { span, vx, vy, prongCount: o.origins.length, polySegs: 0 };
-    }
-    return { span: 0, vx: 0, vy: 0, prongCount: 2, polySegs: 0 };
-  }
-  const poly = o.targetPolyline || [];
-  if (poly.length >= 2) {
-    vx = poly[poly.length - 1][0] - poly[0][0];
-    vy = poly[poly.length - 1][1] - poly[0][1];
-    let arcLen = 0;
-    for (let i = 1; i < poly.length; i++) arcLen += Math.hypot(poly[i][0] - poly[i - 1][0], poly[i][1] - poly[i - 1][1]);
-    return { span: Math.max(arcLen, Math.hypot(vx, vy)), vx, vy, prongCount: poly.length, polySegs: poly.length - 1 };
-  }
-  return { span: 0, vx: 0, vy: 0, prongCount: 3, polySegs: 2 };
+  return delta(order.targetPolyline?.[0], order.targetPolyline?.at(-1));
 }
 
-function resolveEventScaleAndAxis(
-  sit: ScenarioSituation,
+function resolveEventAxis(
+  sit: MapCaption,
   wx: number,
   wy: number,
   orders: BattleOrderEntry[] | undefined,
   commands: SituationCommandLike[] | undefined,
-  sceneBounds: Bounds | null | undefined,
   frontline: FrontlineSurfaceContext | null | undefined
-): { sizeScale: number; preferredRotRad: number } {
-  const theaterSpan = sceneBounds ? Math.hypot(sceneBounds[2] - sceneBounds[0], sceneBounds[3] - sceneBounds[1]) : 900000;
-  const refSpan = Math.max(120000, theaterSpan * 0.22);
-  const refSector = Math.max(20000, theaterSpan * 0.055);
-  const sEnd = situationEndTime(sit);
-
+): number {
+  if (typeof sit.angle === 'number' && Number.isFinite(sit.angle)) {
+    return foldReadableAngle(sit.angle * DEG_TO_RAD, MAX_ROT_RAD);
+  }
+  const sEnd = captionEnd(sit);
   let linkedOrder: BattleOrderEntry | undefined;
   if (sit.orderId && orders?.length) {
     linkedOrder = orders.find(o => o.id === sit.orderId);
@@ -444,79 +386,24 @@ function resolveEventScaleAndAxis(
     }
   }
 
-  let sizeScale = 0.94;
-  let axisRad: number | null = null;
-
   if (linkedOrder) {
-    const info = measureOrderSpanAndAxis(linkedOrder);
-    let kindFactor = 1.0;
-    if (linkedOrder.kind === 'defend') kindFactor = 0.92;
-    else if (linkedOrder.kind === 'multi_attack') kindFactor = 1.0 + 0.08 * Math.min(3, Math.max(1, info.prongCount - 1));
-    else if (linkedOrder.kind === 'front_advance') kindFactor = 1.12 + 0.03 * Math.min(4, info.polySegs);
-
-    const sector = linkedOrder.sectorMetres ?? refSector * 0.65;
-    const spanRatio = info.span > 1 ? info.span / refSpan : 0.7;
-    const reachFactor = Math.pow(clamp(spanRatio * 0.65 + (sector / refSector) * 0.35, 0.45, 2.0), 0.18);
-    const opDur = linkedOrder.duration ?? SITUATION_DISPLAY_SECONDS;
-    const opPress = (linkedOrder.kind === 'pressure' || linkedOrder.kind === 'encircle') ? 1400 + (linkedOrder.pressure ?? 50) * 52 : (linkedOrder.pressureGroundMetresPerSecond ?? 5200);
-    const impulseFactor = Math.pow(clamp((opDur / 22) * (opPress / 5200), 0.45, 2.0), 0.12);
-    sizeScale = clamp(kindFactor * reachFactor * impulseFactor, 0.82, 1.24);
-
-    if (Math.hypot(info.vx, info.vy) > 5000) {
-      const maxTilt = (linkedOrder.kind === 'defend' || linkedOrder.kind === 'front_advance') ? 1.26 : 1.12;
-      axisRad = foldReadableAngle(Math.atan2(info.vy, info.vx), maxTilt);
+    const [vx, vy] = orderAxis(linkedOrder);
+    if (Math.hypot(vx, vy) > 5000) {
+      const maxTilt = linkedOrder.kind === 'defend' || linkedOrder.kind === 'front_advance' ? 1.26 : 1.12;
+      return foldReadableAngle(Math.atan2(vy, vx), maxTilt);
     }
   } else if (matchingCmds.length) {
-    const first = matchingCmds[0];
-    const orderKind = first.orderKind || (matchingCmds.length >= 2 ? 'multi_attack' : first.kind || 'attack');
-    let kindFactor = 1.0;
-    if (orderKind === 'defend') kindFactor = 0.92;
-    else if (orderKind === 'multi_attack') kindFactor = 1.0 + 0.08 * Math.min(3, Math.max(1, matchingCmds.length - 1));
-    else if (orderKind === 'front_advance') kindFactor = 1.12 + 0.03 * Math.min(4, matchingCmds.length);
-
-    let span = 0, vx = 0, vy = 0, maxSector = 0, maxDur = 0, maxPress = 0;
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const c of matchingCmds) {
-      if (c.sectorMetres) maxSector = Math.max(maxSector, c.sectorMetres);
-      maxDur = Math.max(maxDur, c.duration || 0);
-      if (c.pressureGroundMetresPerSecond) maxPress = Math.max(maxPress, c.pressureGroundMetresPerSecond);
-      if (c.lengthMetres) span = Math.max(span, c.lengthMetres);
-      if (c.from && c.to) {
-        const dx = c.to[0] - c.from[0], dy = c.to[1] - c.from[1];
-        vx += dx; vy += dy;
-        span = Math.max(span, Math.hypot(dx, dy));
-        for (const p of [c.from, c.to]) {
-          if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
-          if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
-        }
-      }
+    let vx = 0, vy = 0;
+    for (const {from, to} of matchingCmds) {
+      if (!from || !to) continue;
+      vx += to[0] - from[0];
+      vy += to[1] - from[1];
     }
-    if (Number.isFinite(x0)) span = Math.max(span, Math.hypot(x1 - x0, y1 - y0));
-    const sector = maxSector || refSector * 0.65;
-    const spanRatio = span > 1 ? span / refSpan : 0.7;
-    const reachFactor = Math.pow(clamp(spanRatio * 0.65 + (sector / refSector) * 0.35, 0.45, 2.0), 0.18);
-    const impulseFactor = Math.pow(clamp(((maxDur || SITUATION_DISPLAY_SECONDS) / 22) * ((maxPress || 5200) / 5200), 0.45, 2.0), 0.12);
-    sizeScale = clamp(kindFactor * reachFactor * impulseFactor, 0.82, 1.24);
-
     if (Math.hypot(vx, vy) > 5000) {
-      axisRad = foldReadableAngle(Math.atan2(vy, vx), orderKind === 'defend' ? 1.26 : 1.12);
+      return foldReadableAngle(Math.atan2(vy, vx), matchingCmds[0].orderKind === 'defend' ? 1.26 : 1.12);
     }
   }
-
-  if (typeof sit.scale === 'number' && Number.isFinite(sit.scale)) {
-    sizeScale = clamp(sit.scale, 0.78, 1.25);
-  }
-
-  let preferredRotRad: number;
-  if (typeof sit.angle === 'number' && Number.isFinite(sit.angle)) {
-    preferredRotRad = foldReadableAngle(sit.angle * DEG_TO_RAD, MAX_ROT_RAD);
-  } else if (axisRad !== null) {
-    preferredRotRad = axisRad;
-  } else {
-    preferredRotRad = sampleFrontlineTangentRad(wx, wy, frontline) ?? hashIdAngle(sit.id);
-  }
-
-  return { sizeScale, preferredRotRad };
+  return sampleFrontlineTangentRad(wx, wy, frontline) ?? hashIdAngle(sit.id);
 }
 
 function pointRectDistance(px: number, py: number, r: Rect): number {
@@ -705,6 +592,7 @@ export interface SolveWorldPoseOptions {
   textAtAnchor?: boolean;
   arrows?: Array<{ from: { x: number; y: number }; to: { x: number; y: number }; start: number; duration: number }>;
   worldMeterPerDesignPx?: number;
+  viewport?: CaptionViewport;
 }
 
 function coverageCorners([west, south, east, north]: Bounds, pad: number): Point[] {
@@ -721,7 +609,7 @@ export function battleFrontCoveragePoints(frontline: FrontlineSurfaceContext | u
   return [];
 }
 
-export function battleSituationCoveragePoints(situation: ScenarioSituation, opts: SolveWorldPoseOptions): Point[] {
+export function battleSituationCoveragePoints(situation: MapCaption, opts: SolveWorldPoseOptions): Point[] {
   const pose = solveEventWorldPose(situation, opts);
   if (!pose) return [];
   const { x, y, w, h } = pose.boxRect;
@@ -765,9 +653,8 @@ function situationGeometry(situation: MapCaption, opts: SolveWorldPoseOptions) {
   };
 }
 
-function compareSituationPriority(a: MapCaption, b: MapCaption, sizeA: number, sizeB: number): number {
+function compareSituationPriority(a: MapCaption, b: MapCaption): number {
   if (a.time !== b.time) return a.time - b.time;
-  if (sizeB !== sizeA) return sizeB - sizeA;
   return a.id.localeCompare(b.id);
 }
 
@@ -807,10 +694,11 @@ export function solveEventWorldPose(
   const { title: text, subtext } = captionDisplay(sit);
   if (!text) return null;
 
-  const { point: pt, sceneBounds, worldMPerPx } = situationGeometry(sit, opts);
+  const { point: pt, worldMPerPx } = situationGeometry(sit, opts);
   if (!pt) return null;
   const wx = pt[0], wy = pt[1];
   const boxStyle = normalizeEventBoxStyle(opts.boxStyle);
+  const viewport = opts.viewport;
   const worldCities = opts.worldCities;
   const sitEnd = captionEnd(sit);
   const overlapping = (opts.allSituations ?? []).filter(event =>
@@ -818,13 +706,14 @@ export function solveEventWorldPose(
   );
 
   const cacheKey = JSON.stringify([
-    'box-v2',
+    'box-v3',
     boxStyle,
     sit.id,
     text,
     subtext ?? '',
     Math.round(wx),
     Math.round(wy),
+    sit.time,
     typeof sit.scale === 'number' && Number.isFinite(sit.scale) ? Number(sit.scale.toFixed(3)) : null,
     Math.round(worldMPerPx),
     worldCities?.length ? 1 : 0,
@@ -835,43 +724,29 @@ export function solveEventWorldPose(
     }),
   ]);
 
-  const hit = poseMemory.get(cacheKey);
+  const hit = viewport ? undefined : poseMemory.get(cacheKey);
   if (hit) return hit;
 
-  const { sizeScale, preferredRotRad } = resolveEventScaleAndAxis(
-    sit as ScenarioSituation, wx, wy, opts.orders, opts.commands, sceneBounds, opts.frontline
-  );
+  const preferredRotRad = resolveEventAxis(sit, wx, wy, opts.orders, opts.commands, opts.frontline);
+  const sizeScale = 1;
 
   const baseMeasure = measureEventBoxSpan(text, sizeScale, 0, -56, boxStyle, subtext);
-  const boxW = baseMeasure.boxW;
+  const boxW = baseMeasure.boxW + EVENT_BADGE_SLOT;
   const boxH = baseMeasure.boxH;
   const hw = boxW * 0.5;
   const hh = boxH * 0.5;
 
   const activeSiblings = overlapping.filter(event =>
     situationGeometry(event, opts).point && captionDisplay(event).title);
-  const siblingScale = new Map<string, number>();
-  const getSize = (s: MapCaption) => {
-    let sc = siblingScale.get(s.id);
-    if (sc === undefined) {
-      const geometry = situationGeometry(s, opts);
-      sc = resolveEventScaleAndAxis(s as ScenarioSituation, ...geometry.point!, opts.orders, opts.commands, geometry.sceneBounds, opts.frontline).sizeScale;
-      siblingScale.set(s.id, sc);
-    }
-    return sc;
-  };
-  siblingScale.set(sit.id, sizeScale);
-
-  activeSiblings.sort((a, b) => compareSituationPriority(a, b, getSize(a), getSize(b)));
+  activeSiblings.sort((a, b) => compareSituationPriority(a, b));
 
   const siblingBoxes: Array<{ rect: Rect; leader: WorldSeg }> = [];
   const siblingPins: Array<{ x: number; y: number; sizeScale: number }> = [];
   visiting.add(sit.id);
   for (const sib of activeSiblings) {
-    const sibScale = getSize(sib);
     const sibPt = situationGeometry(sib, opts).point!;
-    siblingPins.push({ x: sibPt[0], y: sibPt[1], sizeScale: sibScale });
-    if (!visiting.has(sib.id) && compareSituationPriority(sib, sit, sibScale, sizeScale) < 0) {
+    siblingPins.push({ x: sibPt[0], y: sibPt[1], sizeScale });
+    if (!visiting.has(sib.id) && compareSituationPriority(sib, sit) < 0) {
       const sibPose = solveEventWorldPose(sib, opts, visiting);
       if (sibPose) {
         siblingBoxes.push({ rect: sibPose.boxRect, leader: sibPose.leaderSeg });
@@ -942,7 +817,7 @@ export function solveEventWorldPose(
 
   const evaluateCandidate = (angleDeg: number, gapPx: number) => {
     const { ox, oy, ux, uy } = computeOffset(angleDeg, gapPx);
-    const m = measureEventBoxSpan(text, sizeScale, ox, oy, boxStyle);
+    const m = measureEventBoxSpan(text, sizeScale, ox + EVENT_BADGE_SLOT * 0.5, oy, boxStyle, subtext);
     const boxRect: Rect = {
       x: wx + (ox - hw) * worldMPerPx,
       y: wy - (oy + hh) * worldMPerPx,
@@ -964,6 +839,10 @@ export function solveEventWorldPose(
     if (soft >= bestScore) return false;
 
     let hard = 0;
+    if (viewport) {
+      hard += captionViewportPenalty(viewport, wx, wy, ox, oy, boxW, boxH, worldMPerPx, baseMeasure.fontSize);
+      if (hard + soft >= bestScore) return false;
+    }
 
     // 1. Earlier-priority concurrent sibling boxes + leaders
     for (let i = 0; i < siblingBoxes.length; i++) {
@@ -1055,11 +934,9 @@ export function solveEventWorldPose(
     return hard === 0 && gapPx <= 20 && soft <= 16;
   };
 
-  // All events now render copperplate medallions at (0, 0). Keep room for the medal at the end of the leader.
-  const badgeClearance = 35;
   outer: for (const gap of GAP_RINGS_PX) {
     for (const angleDeg of DIRECTION_ANGLES_DEG) {
-      if (evaluateCandidate(angleDeg, gap + badgeClearance)) break outer;
+      if (evaluateCandidate(angleDeg, gap)) break outer;
     }
   }
 
@@ -1087,77 +964,89 @@ export function solveEventWorldPose(
     worldDiscs: boxCoverageDiscs(bestRect, worldMPerPx),
   };
 
-  if (poseMemory.size >= 512) poseMemory.delete(poseMemory.keys().next().value!);
-  poseMemory.set(cacheKey, pose);
+  if (!viewport) {
+    if (poseMemory.size >= 512) poseMemory.delete(poseMemory.keys().next().value!);
+    poseMemory.set(cacheKey, pose);
+  }
   return pose;
 }
 
-function drawCanvasFallbackSituations(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  specs: Array<SurfaceEventSpec & { sx: number; sy: number }>,
-  effScale: number,
-  rw: number,
-  rh: number,
-  frontline?: FrontlineSurfaceContext | null
+function captionScreenPlacement(
+  {camera, view, width, height}: CaptionViewport,
+  wx: number, wy: number, ox: number, oy: number,
+  boxW: number, boxH: number, worldM: number, fontSize: number
 ) {
-  const maxScreenFontPx = Math.max(24, rh * 0.032);
-  const maxScreenSpanW = rw * 0.38;
-  const maxScreenSpanH = rh * 0.32;
-
-  for (const ev of specs) {
-    const style = normalizeEventBoxStyle(ev.boxStyle);
-    const ox = ev.boxOffsetX ?? 0;
-    const oy = ev.boxOffsetY ?? -56;
-    const m = measureEventBoxSpan(ev.text, ev.sizeScale ?? 1, ox, oy, style, ev.subtext);
-    const rawDs = ev.worldMeterPerDesignPx / Math.max(1e-3, effScale);
-    const rawFontPx = m.fontSize * rawDs;
-    let capRatio = rawFontPx > maxScreenFontPx ? maxScreenFontPx / rawFontPx : 1;
-    const rawSpanW = m.boxW * rawDs;
-    const rawSpanH = m.boxH * rawDs;
-    if (rawSpanW > maxScreenSpanW) capRatio = Math.min(capRatio, maxScreenSpanW / rawSpanW);
-    if (rawSpanH > maxScreenSpanH) capRatio = Math.min(capRatio, maxScreenSpanH / rawSpanH);
-    const ds = rawDs * capRatio;
-    const screenFontPx = rawFontPx * capRatio;
-    if (screenFontPx <= 1.8) continue;
-    const microFade = screenFontPx >= 5.0 ? 1 : clamp01((screenFontPx - 1.8) / 3.2);
-    const alpha = ev.alpha * microFade;
-    if (alpha <= 0.005) continue;
-
-    const side = ev.fallbackSide !== 0
-      ? ev.fallbackSide
-      : sampleFallbackSideAt(ev.wx, ev.wy, frontline, ev.fallbackSide);
-
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.translate(ev.sx, ev.sy);
-    drawStyledEventBoxCanvas(ctx, m, side, ds, ev.accent);
-    ctx.restore();
-  }
+  const rawScale = worldM / Math.max(1e-3, view.globeFrame?.scale ?? camera.scale);
+  const ds = Math.min(rawScale, Math.max(24, height * 0.032) / fontSize, width * 0.38 / boxW, height * 0.32 / boxH);
+  const worldScale = worldM * ds / rawScale;
+  const center = projectEventPoint(wx + ox * worldScale, wy - oy * worldScale, camera, width, height, view.globe, view.globeFrame);
+  return {...center, ds, w: boxW * ds, h: boxH * ds};
 }
 
-export function renderUnifiedEventBoxes(
+function captionViewportPenalty(
+  viewport: CaptionViewport,
+  wx: number, wy: number, ox: number, oy: number,
+  boxW: number, boxH: number, worldM: number, fontSize: number
+) {
+  const box = captionScreenPlacement(viewport, wx, wy, ox, oy, boxW, boxH, worldM, fontSize);
+  if (!box.visible) return 100000;
+  const pad = 10;
+  const x = box.x - box.w/2, y = box.y - box.h/2;
+  let overflow = Math.max(0,pad-x) + Math.max(0,pad-y) +
+    Math.max(0,x+box.w+pad-viewport.width) + Math.max(0,y+box.h+pad-viewport.height);
+  for (const occlusion of viewport.occlusions) {
+    const w = Math.min(x+box.w,occlusion.x+occlusion.w+pad)-Math.max(x,occlusion.x-pad);
+    const h = Math.min(y+box.h,occlusion.y+occlusion.h+pad)-Math.max(y,occlusion.y-pad);
+    if (w>0 && h>0) overflow += Math.min(w,h);
+  }
+  return overflow>0 ? 20000+overflow*140 : 0;
+}
+
+export function keepEventCaptionInView(
+  caption: MapCaption,
+  pose: LockedWorldPose,
+  layout: SolveWorldPoseOptions,
+  viewport: CaptionViewport
+) {
+  const {wx,wy,boxOffsetX,boxOffsetY,boxW,boxH,worldMeterPerDesignPx} = pose;
+  const {fontSize} = measureEventBoxSpan(pose.text,pose.sizeScale,0,0,pose.boxStyle,pose.subtext);
+  if (!captionViewportPenalty(viewport,wx,wy,boxOffsetX,boxOffsetY,boxW,boxH,worldMeterPerDesignPx,fontSize)) return pose;
+  return solveEventWorldPose(caption,{...layout,viewport}) ?? pose;
+}
+
+export function drawEventCaption(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  specs: Array<SurfaceEventSpec & { sx: number; sy: number }>,
+  pose: LockedWorldPose,
+  anchor: { x: number; y: number },
   camera: Camera,
-  gFrame: GlobeFrame | null,
+  view: MapState,
   rw: number,
   rh: number,
-  effScale: number,
-  frontline?: FrontlineSurfaceContext | null
+  alpha: number,
+  side: -1 | 0 | 1,
+  accent: string,
+  drawBadge: (x: number, y: number, radius: number) => void
 ) {
-  if (!specs.length) return;
-  if (!sharedSurface && !surfaceUnavailable) {
-    try {
-      sharedSurface = new EventSurface();
-    } catch {
-      surfaceUnavailable = true;
-    }
-  }
-  if (sharedSurface) {
-    const dpr = Math.max(1, ctx.canvas.width / rw);
-    sharedSurface.render(specs, camera, gFrame, rw, rh, dpr);
-    ctx.drawImage(sharedSurface.canvas, 0, 0, rw, rh);
-    return;
-  }
-  drawCanvasFallbackSituations(ctx, specs, effScale, rw, rh, frontline);
+  const { text, subtext, sizeScale, boxStyle, boxW, boxH, worldMeterPerDesignPx } = pose;
+  const metrics = measureEventBoxSpan(text, sizeScale, 0, 0, boxStyle, subtext);
+  const center = captionScreenPlacement(
+    {camera,view,width:rw,height:rh,occlusions:[]},
+    pose.wx, pose.wy, pose.boxOffsetX, pose.boxOffsetY, boxW, boxH, worldMeterPerDesignPx, metrics.fontSize
+  );
+  const {ds} = center;
+  const fontPx = metrics.fontSize * ds;
+  if (fontPx <= 1.8) return;
+  if (!center.visible) return;
+  const ox = (center.x - anchor.x) / ds, oy = (center.y - anchor.y) / ds;
+  const positioned = measureEventBoxSpan(text, sizeScale, ox + EVENT_BADGE_SLOT * 0.5, oy, boxStyle, subtext);
+  ctx.save();
+  ctx.globalAlpha = alpha * clamp01((fontPx - 1.8) / 3.2);
+  ctx.translate(anchor.x, anchor.y);
+  drawStyledEventBoxCanvas(ctx, positioned, side, ds, accent, false);
+  const badgeX = (ox - boxW * 0.5 + EVENT_BADGE_RADIUS) * ds, badgeY = oy * ds;
+  ctx.beginPath();
+  ctx.arc(badgeX, badgeY, (EVENT_BADGE_RADIUS + 3) * ds, 0, Math.PI * 2);
+  ctx.clip();
+  drawBadge(badgeX, badgeY, EVENT_BADGE_RADIUS * ds);
+  ctx.restore();
 }

@@ -1,9 +1,21 @@
 import {battleMcpCommands} from '../contracts/command-bindings.js';
-import {CITY_EVENT_WINDOW_SECONDS,DIRECTOR_ROUND_SECONDS,MAX_CITY_EVENT_GAP_SECONDS,MAX_CITY_EVENTS_PER_WINDOW,MIN_AI_CITY_TARGETS} from '../contracts/director.js';
+import {DIRECTOR_ROUND_SECONDS,MAX_CITY_ADVANCE_GAP_SECONDS,MIN_AI_CITY_TARGETS,MIN_AI_ROUND_EVENTS,MIN_CITY_FRONT_DISTANCE_RATIO} from '../contracts/director.js';
 
 const PAIR_SCHEMA={type:'array',minItems:2,maxItems:2,items:{type:'number'}};
 // The full marker contract is on diplomatic tools; the per-method notes link to it.
 const MARKER_SCHEMA={type:['boolean','string','object']};
+const CHRONICLE_PROPERTIES={
+ id:{type:'string'},
+ kind:{enum:['war_decl','treaty','split','annex','switch','custom']},
+ title:{type:'string'},
+ text:{type:'string'},
+ atTime:{type:'number'},
+ badge:{type:'string'},
+ side:{enum:['red','blue','neutral']},
+ countries:{type:'array',items:{type:'string'}},
+ freeze:{type:'boolean',description:'事件播放期间冻结战线'},
+ mapMarker:MARKER_SCHEMA
+};
 
 const WORLD_REF={$ref:'#/$defs/world'};
 const WORLD_DEFS={world:PAIR_SCHEMA};
@@ -246,21 +258,12 @@ export const battleDiplomacyTools=[
  },
  {
   name:'nomos_write_chronicle',
-  description:'写大事记。有mapMarker时用图上标识。',
+  description:'写大事记。kind=war_decl 显示宣战事件，也可随开局 events 一起提交。',
   inputSchema:{
    type:'object',
    required:['kind','title'],
    properties:{
-    id:{type:'string'},
-    kind:{enum:['war_decl','treaty','split','annex','switch','custom']},
-    title:{type:'string'},
-    text:{type:'string'},
-    atTime:{type:'number'},
-    badge:{type:'string'},
-    side:{enum:['red','blue','neutral']},
-    countries:{type:'array',items:{type:'string'}},
-    freeze:{type:'boolean',description:'事件播放期间冻结战线'},
-    mapMarker:MARKER_SCHEMA,
+    ...CHRONICLE_PROPERTIES,
     overlay:{type:'boolean'},
     includeImage:{type:'boolean',description:'附带截图(默认false)'}
    }
@@ -312,7 +315,9 @@ export const battleDirectingTools=[
     includeIntro:{type:'boolean',default:true},
     daylight:{type:'boolean',default:true},
     sunLon:{type:'number',minimum:-180,maximum:180},
-    music:{type:'array',items:MUSIC_CUE_SCHEMA,description:'开局BGM(须先试听)'}
+    music:{type:'array',items:MUSIC_CUE_SCHEMA,description:'开局BGM(须先试听)'},
+    events:{type:'array',description:'开局事件，默认在第 0 秒播放。宣战使用 kind=war_decl，其他事件默认 kind=custom。',
+     items:{type:'object',required:['title'],properties:CHRONICLE_PROPERTIES}}
    }
   }
  },
@@ -332,7 +337,7 @@ export const battleDirectingTools=[
  },
  {
   name:battleMcpCommands.orders,
-  description:`每轮固定20秒，至少指定3座不同城市。用 delaySeconds 安排战报：任意连续 ${CITY_EVENT_WINDOW_SECONDS} 秒最多开始 ${MAX_CITY_EVENTS_PER_WINDOW} 个，相邻事件最多间隔 ${MAX_CITY_EVENT_GAP_SECONDS} 秒，含跨轮和轮尾空档。超限拒绝整轮并说明时间。返回红蓝两侧城市和距战线公里数。`,
+  description:`每轮固定 ${DIRECTOR_ROUND_SECONDS} 秒，至少推进 ${MIN_AI_CITY_TARGETS} 座不同城市，且至少有 ${MIN_AI_ROUND_EVENTS} 条地图事件在轮内开始显示。两次城市推进的启动间隔最多 ${MAX_CITY_ADVANCE_GAP_SECONDS} 秒，含跨轮和轮尾空档。可省略部分城市的战报。目标与陆上战线的距离须达到战线尺幅的 ${MIN_CITY_FRONT_DISTANCE_RATIO*100}%。同一时刻最多显示 2 个事件，超出的逐秒顺延。返回红蓝两侧城市和距战线公里数。`,
   inputSchema:{
    type:'object',
    required:['attacks'],
@@ -343,17 +348,17 @@ export const battleDirectingTools=[
     attacks:{
      type:'array',
      minItems:MIN_AI_CITY_TARGETS,
-     description:'至少3座不同城市，可由双方分别下令',
+     description:`至少 ${MIN_AI_CITY_TARGETS} 座不同城市，可由双方分别下令。省略战报标题和说明时，该城市只推进。`,
      items:{
       type:'object',
-      required:['city','title'],
+      required:['city'],
       additionalProperties:false,
       properties:{
        city:{type:'string',description:'目标城市名，可取自上一轮 red 或 blue 列表的 city'},
        side:{enum:['red','blue'],description:'省略时自动由未控该城一方进攻'},
-       title:{type:'string',description:'写明具体国家/政权的战报标题（将直接锚定于该城市）'},
+       title:{type:'string',description:'可选战报标题，直接锚定于该城市'},
        text:{type:'string',description:'可选战报说明小字'},
-       delaySeconds:{type:'number',minimum:0,exclusiveMaximum:DIRECTOR_ROUND_SECONDS,default:0,description:'从本轮起点计时，0 ≤ 开始秒数 < 20'}
+       delaySeconds:{type:'number',minimum:0,exclusiveMaximum:DIRECTOR_ROUND_SECONDS,description:'轮内推进开始秒数。省略时根据推进空窗自动排期，带战报的城市优先使用较早的自动时段。'}
       }
      }
     },

@@ -1,4 +1,4 @@
-import type {CityAttackPlan} from '../contracts/director.js';
+import {MIN_CITY_FRONT_DISTANCE_RATIO,type CityAttackPlan} from '../contracts/director.js';
 import {analyzeFrontlineComponents,findNearestFrontlineComponent,type FrontlineComponentAnalysis,type FrontlineComponentInfo} from './front-components.js';
 import type {Drive,GridModel,Point,Scenario,Scene} from '../contracts/battle-types.js';
 import {
@@ -489,24 +489,43 @@ export function planCityAttack(
   Math.max(Math.ceil(b[0]),Math.min(Math.floor(b[2]),Math.round(b[0]+gx*dx))),
   Math.max(Math.ceil(b[1]),Math.min(Math.floor(b[3]),Math.round(b[3]-gy*dy)))
  ];
- const onAttackFront=(gx:number,gy:number)=>{
-  const i=gy*w+gx;
-  return dom[i]&&!enemy(i)&&((gx>0&&enemy(i-1))||(gx<w-1&&enemy(i+1))||(gy>0&&enemy(i-w))||(gy<h-1&&enemy(i+w)));
+ let west=Infinity,south=Infinity,east=-Infinity,north=-Infinity;
+ let nearestLand=Infinity;
+ const anchor:Point=[target.x,target.y];
+ const recordLandContact=(index:number,x:number,y:number)=>{
+  if(sea?.[index]||!enemy(index))return;
+  west=Math.min(west,x);south=Math.min(south,y);
+  east=Math.max(east,x);north=Math.max(north,y);
+  nearestLand=Math.min(nearestLand,computeGeographicDistanceMetres([x,y],targetPt));
  };
  let nearest:{point:Point;distance:number}|undefined;
  for(let gy=0;gy<h;gy++){
   for(let gx=0;gx<w;gx++){
-   if(!onAttackFront(gx,gy))continue;
+   const i=gy*w+gx;
+   if(!dom[i]||enemy(i))continue;
+   const left=gx>0&&enemy(i-1),right=gx<w-1&&enemy(i+1);
+   const up=gy>0&&enemy(i-w),down=gy<h-1&&enemy(i+w);
+   if(!(left||right||up||down))continue;
    const point=pointAt(gx,gy);
    const distance=computeGeographicDistanceMetres(point,targetPt);
    if(!nearest||distance<nearest.distance)nearest={point,distance};
+   if(sea?.[i])continue;
+   const x=b[0]+gx*dx,y=b[3]-gy*dy;
+   if(left)recordLandContact(i-1,x-dx/2,y);
+   if(right)recordLandContact(i+1,x+dx/2,y);
+   if(up)recordLandContact(i-w,x,y+dy/2);
+   if(down)recordLandContact(i+w,x,y-dy/2);
   }
  }
  if(!nearest)throw Error(`未能定位朝向「${cityLabel}」的有效战线`);
+ if(Number.isFinite(nearestLand)){
+  const minimum=computeGeographicDistanceMetres([west,south],[east,north])*MIN_CITY_FRONT_DISTANCE_RATIO;
+  if(nearestLand<minimum)throw Error(`目标城市「${cityLabel}」离陆上战线太近（${(nearestLand/1000).toFixed(1)} 公里，当前至少需 ${(minimum/1000).toFixed(1)} 公里）`);
+ }
 
  const {point}=nearest;
  return {
-  city:{name:target.name,...(target.zhName?{zhName:target.zhName}:{}),world:targetPt},
+  city:{name:target.name,...(target.zhName?{zhName:target.zhName}:{}),world:targetPt,anchor},
   side:attackerSide,actor,point,
  };
 }

@@ -115,7 +115,6 @@ export const NomosFrontline=class {
  declare workerReady: any;
  private chronicleCache: {
   scene:any;
-  initialFactions:WarFactions;
   transitions:any;
   transitionsLen:number;
   lastTransition:any;
@@ -395,11 +394,10 @@ this.activeFrontBounds=saved.activeFrontBounds??saved.frontBounds;
   const chrsLen=chrs.length;
   const lastChr=chrsLen?chrs[chrsLen-1]:undefined;
   const c=this.chronicleCache;
-  if(c&&c.scene===this.scene&&c.initialFactions===this.initialFactions&&c.transitions===trs&&c.transitionsLen===trsLen&&c.lastTransition===lastTr&&c.settlement===this.scene.settlement&&c.chronicles===chrs&&c.chroniclesLen===chrsLen&&c.lastChronicle===lastChr&&c.aliases===aliases){
+  if(c&&c.scene===this.scene&&c.transitions===trs&&c.transitionsLen===trsLen&&c.lastTransition===lastTr&&c.settlement===this.scene.settlement&&c.chronicles===chrs&&c.chroniclesLen===chrsLen&&c.lastChronicle===lastChr&&c.aliases===aliases){
    return c.result;
   }
   const result=collectChronicleEvents({
-   initialFactions:this.initialFactions,
    transitions:trs||[],
    settlement:this.scene.settlement,
    chronicles:chrs,
@@ -407,7 +405,6 @@ this.activeFrontBounds=saved.activeFrontBounds??saved.frontBounds;
   });
   this.chronicleCache={
    scene:this.scene,
-   initialFactions:this.initialFactions,
    transitions:trs,
    transitionsLen:trsLen,
    lastTransition:lastTr,
