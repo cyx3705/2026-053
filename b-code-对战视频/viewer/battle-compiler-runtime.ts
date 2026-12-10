@@ -1057,6 +1057,7 @@ export function computePocketEncirclementPointsFromGrid(params:{
  bounds:Bounds;
  metric?:number;
  domain:ArrayLike<number>;
+ sea?:ArrayLike<number>;
  cities?:GridModel['cities'];
  pocketGeography?:GridModel['pocketGeography'];
  phiAt:(idx:number)=>number;
@@ -1066,7 +1067,7 @@ export function computePocketEncirclementPointsFromGrid(params:{
  maxPerSide?:number;
  judgmentMetresOverride?:number;
 }):BattleAnchorInfo[]{
- const {width:gw,height:gh,bounds:b,domain,phiAt,toScreen,viewWidth:w,viewHeight:h}=params;
+ const {width:gw,height:gh,bounds:b,domain,sea,phiAt,toScreen,viewWidth:w,viewHeight:h}=params;
  const metric=params.metric||1;
  const maxPerSide=Math.max(1,params.maxPerSide??4);
  const dx=(b[2]-b[0])/Math.max(1,gw-1),dy=(b[3]-b[1])/Math.max(1,gh-1);
@@ -1083,13 +1084,15 @@ export function computePocketEncirclementPointsFromGrid(params:{
  const cidArr=new Int32Array(n).fill(-1);
  const compNeg:boolean[]=[];
  const compSize:number[]=[];
+ const compLandCount:number[]=[];
  const compCx:number[]=[];
  const compCy:number[]=[];
  const compTouchesEnemy:boolean[]=[];
+ const compTouchesEnemyLand:boolean[]=[];
  const compPerimBestRed:number[]=[];
  const compPerimBestBlue:number[]=[];
  const queue=new Int32Array(n);
- let mainRedId=-1,mainRedSz=0,mainBlueId=-1,mainBlueSz=0;
+ let mainRedId=-1,mainRedLand=0,mainRedSz=0,mainBlueId=-1,mainBlueLand=0,mainBlueSz=0;
 
  for(let root=0;root<n;root++){
   if(!domain[root]||cidArr[root]>=0)continue;
@@ -1097,38 +1100,45 @@ export function computePocketEncirclementPointsFromGrid(params:{
   cidArr[root]=cid;
   let qh=0,qt=0;
   queue[qt++]=root;
-  let sumX=0,sumY=0,touches=false;
+  let sumX=0,sumY=0,touches=false,touchesLand=false,landCount=0;
   while(qh<qt){
-   const cur=queue[qh++],gx=cur%gw,gy=(cur-gx)/gw;
+   const cur=queue[qh++],gx=cur%gw,gy=(cur-gx)/gw,curIsSea=Boolean(sea?.[cur]);
+   if(!curIsSea)landCount++;
    sumX+=b[0]+gx*dx;
    sumY+=b[3]-gy*dy;
    for(const [nx,ny] of [[gx-1,gy],[gx+1,gy],[gx,gy-1],[gx,gy+1]]){
     if(nx<0||nx>=gw||ny<0||ny>=gh)continue;
     const ni=ny*gw+nx;
     if(!domain[ni])continue;
-    if((phiAt(ni)<0)!==isNeg){touches=true;continue;}
+    if((phiAt(ni)<0)!==isNeg){
+     touches=true;
+     if(!curIsSea&&!sea?.[ni])touchesLand=true;
+     continue;
+    }
     if(cidArr[ni]<0){cidArr[ni]=cid;queue[qt++]=ni;}
    }
   }
   const cx=sumX/qt,cy=sumY/qt;
   compNeg.push(isNeg);
   compSize.push(qt);
+  compLandCount.push(landCount);
   compCx.push(cx);
   compCy.push(cy);
   compTouchesEnemy.push(touches);
+  compTouchesEnemyLand.push(touchesLand);
   compPerimBestRed.push(-1);
   compPerimBestBlue.push(-1);
-  if(isNeg){if(qt>mainRedSz){mainRedSz=qt;mainRedId=cid;}}
-  else{if(qt>mainBlueSz){mainBlueSz=qt;mainBlueId=cid;}}
+  if(isNeg){if(landCount>mainRedLand||(landCount===mainRedLand&&qt>mainRedSz)){mainRedLand=landCount;mainRedSz=qt;mainRedId=cid;}}
+  else{if(landCount>mainBlueLand||(landCount===mainBlueLand&&qt>mainBlueSz)){mainBlueLand=landCount;mainBlueSz=qt;mainBlueId=cid;}}
  }
 
- const protectedIds=protectedPocketComponents(params,cidArr,compSize,mainRedId,mainBlueId);
+ const protectedIds=protectedPocketComponents(params,cidArr,compLandCount,mainRedId,mainBlueId);
  // Pick nearest attacker frontline pixel facing each closed pocket centroid
  const compPerimDistSq=new Float64Array(compNeg.length).fill(Infinity);
  for(let gy=0;gy<gh;gy++){
   for(let gx=0;gx<gw;gx++){
    const i=gy*gw+gx;
-   if(!domain[i])continue;
+   if(!domain[i]||sea?.[i])continue;
    const s0=phiAt(i)<0;
    const wx=b[0]+gx*dx,wy=b[3]-gy*dy;
    for(const [nx,ny] of [[gx-1,gy],[gx+1,gy],[gx,gy-1],[gx,gy+1]]){
@@ -1138,7 +1148,7 @@ export function computePocketEncirclementPointsFromGrid(params:{
     if((phiAt(ni)<0)===s0)continue;
     const oppCid=cidArr[ni];
     if(oppCid<0||protectedIds[oppCid])continue;
-    const isPocket=(compNeg[oppCid]?oppCid!==mainRedId:oppCid!==mainBlueId)&&compSize[oppCid]>=3&&compTouchesEnemy[oppCid];
+    const isPocket=(compNeg[oppCid]?oppCid!==mainRedId:oppCid!==mainBlueId)&&compLandCount[oppCid]>=3&&compTouchesEnemy[oppCid]&&compTouchesEnemyLand[oppCid];
     if(!isPocket)continue;
     const d2=(wx-compCx[oppCid])**2+(wy-compCy[oppCid])**2;
     if(d2<compPerimDistSq[oppCid]){
@@ -1209,7 +1219,7 @@ export function computePocketEncirclementPointsFromGrid(params:{
   for(let oy=-1;oy<=1;oy++){
    for(let ox=-1;ox<=1;ox++){
     const nx=gx+ox,ny=gy+oy;
-    if(nx<0||nx>=gw||ny<0||ny>=gh||!domain[ny*gw+nx])hits.push([nx,ny]);
+    if(nx<0||nx>=gw||ny<0||ny>=gh||!domain[ny*gw+nx]||sea?.[ny*gw+nx])hits.push([nx,ny]);
    }
   }
   return hits;
@@ -1221,7 +1231,7 @@ export function computePocketEncirclementPointsFromGrid(params:{
    for(let ox=-2;ox<=2;ox++){
     if(!ox&&!oy)continue;
     const nx=rx+ox,ny=ry+oy;
-    if(nx>=0&&nx<gw&&ny>=0&&ny<gh&&domain[ny*gw+nx]){
+    if(nx>=0&&nx<gw&&ny>=0&&ny<gh&&domain[ny*gw+nx]&&!sea?.[ny*gw+nx]){
      wxN-=ox;
      wyN+=oy;
     }
@@ -1240,7 +1250,7 @@ export function computePocketEncirclementPointsFromGrid(params:{
  for(let gy=0;gy<gh;gy++){
   for(let gx=0;gx<gw;gx++){
    const i=gy*gw+gx;
-   if(!domain[i])continue;
+   if(!domain[i]||sea?.[i])continue;
    const isRedSide=phiAt(i)<0;
    const touchesOpp=
     (gx>0&&domain[i-1]&&(phiAt(i-1)<0)!==isRedSide)||
@@ -1268,8 +1278,10 @@ export function computePocketEncirclementPointsFromGrid(params:{
      if(distW>judgmentWorld)break;
      const rx=Math.round((px-b[0])/dx),ry=Math.round((b[3]-py)/dy);
      const inGrid=rx>=0&&rx<gw&&ry>=0&&ry<gh;
-     if(!inGrid||!domain[ry*gw+rx]){
-      // Reached outer domain wall (3rd-country border or sea coast).
+     const ri=inGrid?ry*gw+rx:-1;
+     const hitEnemySea=ri>=0&&Boolean(sea?.[ri])&&((phiAt(ri)<0)!==isRedSide);
+     if(!inGrid||!domain[ri]||hitEnemySea){
+      // Reached outer domain wall (3rd-country border or enemy/uncontrolled coast).
       if(crossedOpp>=2&&distW>=cell*metric*1.9){
        // Guard against T-junction corners & grazing wall skims: require the ray to actually push into the border/coast rather than running parallel along a wall edge.
        const sameCorner=localOuter.some(([ox,oy])=>Math.hypot(rx-ox,ry-oy)<2.6);
@@ -1289,14 +1301,14 @@ export function computePocketEncirclementPointsFromGrid(params:{
       }
       break;
      }
-     const ri=ry*gw+rx;
-     const cellIsRed=phiAt(ri)<0;
+     const ri2=ri>=0?ri:ry*gw+rx;
+     const cellIsRed=phiAt(ri2)<0;
      if(cellIsRed!==isRedSide){
       // A detached protected region cannot reappear under a pinch label.
       // The distant capital of a connected mainland is outside a local pinch.
-      const targetId=cidArr[ri];
+      const targetId=cidArr[ri2];
       if(protectedIds[targetId]&&targetId!==mainRedId&&targetId!==mainBlueId)break;
-      if(ri!==prevIdx){crossedOpp++;prevIdx=ri;}
+      if(ri2!==prevIdx){crossedOpp++;prevIdx=ri2;}
       lastOppX=px;lastOppY=py;
       continue;
      }
@@ -1371,6 +1383,7 @@ export function extractFrontlineAnchors(frontline:any,camera:Camera,w:number,h:n
   bounds:m.bounds,
   metric:m.metric,
   domain:m.domain,
+  sea:m.sea,
   phiAt,
   toScreen,
   viewWidth:w,
@@ -1394,27 +1407,29 @@ export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:nu
 
  let redCount=0,blueCount=0;
  const n=gw*gh,cid=new Int32Array(n).fill(-1),q=new Int32Array(n);
- const compNeg:boolean[]=[],compSize:number[]=[];
+ const sea=m.sea;
+ const compNeg:boolean[]=[],compSize:number[]=[],compLand:number[]=[],compEnemyLand:boolean[]=[];
  const frontPts:[number,number][]=[];
  for(let i=0;i<n;i++){
   if(!m.domain[i])continue;
   const neg=phiAt(i)<0;
-  if(neg)redCount++;else blueCount++;
+  if(!sea?.[i]){if(neg)redCount++;else blueCount++;}
   const ix=i%gw,iy=(i-ix)/gw;
   if((ix+1<gw&&m.domain[i+1]&&(phiAt(i+1)<0)!==neg)||(iy+1<gh&&m.domain[i+gw]&&(phiAt(i+gw)<0)!==neg)){
    frontPts.push([b[0]+ix*dx,b[3]-iy*dy]);
   }
   if(cid[i]>=0)continue;
   const id=compNeg.length;
-  let qh=0,qt=0;cid[i]=id;q[qt++]=i;
+  let qh=0,qt=0,landCount=0,touchesEnemyLand=false;cid[i]=id;q[qt++]=i;
   while(qh<qt){
-   const cur=q[qh++],cx=cur%gw,cy=(cur-cx)/gw;
-   if(cx>0){const ni=cur-1;if(m.domain[ni]&&cid[ni]<0&&(phiAt(ni)<0)===neg){cid[ni]=id;q[qt++]=ni;}}
-   if(cx+1<gw){const ni=cur+1;if(m.domain[ni]&&cid[ni]<0&&(phiAt(ni)<0)===neg){cid[ni]=id;q[qt++]=ni;}}
-   if(cy>0){const ni=cur-gw;if(m.domain[ni]&&cid[ni]<0&&(phiAt(ni)<0)===neg){cid[ni]=id;q[qt++]=ni;}}
-   if(cy+1<gh){const ni=cur+gw;if(m.domain[ni]&&cid[ni]<0&&(phiAt(ni)<0)===neg){cid[ni]=id;q[qt++]=ni;}}
+   const cur=q[qh++],cx=cur%gw,cy=(cur-cx)/gw,curIsSea=Boolean(sea?.[cur]);
+   if(!curIsSea)landCount++;
+   if(cx>0){const ni=cur-1;if(m.domain[ni]){if((phiAt(ni)<0)===neg){if(cid[ni]<0){cid[ni]=id;q[qt++]=ni;}}else if(!curIsSea&&!sea?.[ni])touchesEnemyLand=true;}}
+   if(cx+1<gw){const ni=cur+1;if(m.domain[ni]){if((phiAt(ni)<0)===neg){if(cid[ni]<0){cid[ni]=id;q[qt++]=ni;}}else if(!curIsSea&&!sea?.[ni])touchesEnemyLand=true;}}
+   if(cy>0){const ni=cur-gw;if(m.domain[ni]){if((phiAt(ni)<0)===neg){if(cid[ni]<0){cid[ni]=id;q[qt++]=ni;}}else if(!curIsSea&&!sea?.[ni])touchesEnemyLand=true;}}
+   if(cy+1<gh){const ni=cur+gw;if(m.domain[ni]){if((phiAt(ni)<0)===neg){if(cid[ni]<0){cid[ni]=id;q[qt++]=ni;}}else if(!curIsSea&&!sea?.[ni])touchesEnemyLand=true;}}
   }
-  compNeg.push(neg);compSize.push(qt);
+  compNeg.push(neg);compSize.push(qt);compLand.push(landCount);compEnemyLand.push(touchesEnemyLand);
  }
 
  const maxCityDistM=computeMaxCityAdvanceDistanceMetres(b,gw,gh);
@@ -1429,14 +1444,18 @@ export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:nu
  const fmtSide=(ids:string[])=>ids.length<=1?(aliases[ids[0]]||ids[0]||'—'):`${aliases[ids[0]]||ids[0]} 等${ids.length}国`;
  const names:[string,string]=[fmtSide(activeFactions.red),fmtSide(activeFactions.blue)];
 
- let maxRedId=-1,maxRed=0,maxBlueId=-1,maxBlue=0;
- compSize.forEach((sz,id)=>{if(compNeg[id]){if(sz>maxRed){maxRed=sz;maxRedId=id;}}else{if(sz>maxBlue){maxBlue=sz;maxBlueId=id;}}});
- let pRed=0,pBlue=0,cRed=0,cBlue=0;
- const protectedIds=protectedPocketComponents(m,cid,compSize,maxRedId,maxBlueId);
+ let maxRedId=-1,maxRedLand=0,maxRed=0,maxBlueId=-1,maxBlueLand=0,maxBlue=0;
  compSize.forEach((sz,id)=>{
-  if(protectedIds[id])return;
-  if(compNeg[id]&&id!==maxRedId){pRed++;cRed+=sz;}
-  if(!compNeg[id]&&id!==maxBlueId){pBlue++;cBlue+=sz;}
+  const land=compLand[id];
+  if(compNeg[id]){if(land>maxRedLand||(land===maxRedLand&&sz>maxRed)){maxRedLand=land;maxRed=sz;maxRedId=id;}}
+  else{if(land>maxBlueLand||(land===maxBlueLand&&sz>maxBlue)){maxBlueLand=land;maxBlue=sz;maxBlueId=id;}}
+ });
+ let pRed=0,pBlue=0,cRed=0,cBlue=0;
+ const protectedIds=protectedPocketComponents(m,cid,compLand,maxRedId,maxBlueId);
+ compLand.forEach((land,id)=>{
+  if(protectedIds[id]||land<=0||!compEnemyLand[id])return;
+  if(compNeg[id]&&id!==maxRedId){pRed++;cRed+=land;}
+  if(!compNeg[id]&&id!==maxBlueId){pBlue++;cBlue+=land;}
  });
 
  const gf:GlobeFrame|null=globe?globe.frame(w,h,'studio',22):null;

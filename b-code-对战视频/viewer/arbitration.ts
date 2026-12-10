@@ -19,16 +19,16 @@ async function requestUrl(url:string,cmd:object){
 const request=(cmd:object)=>requestUrl('/arbitration',cmd);
 
 function sampleArbitrationFront(front:Front):Point[]{
- const {width,height,bounds,domain,phi}=front.modelData;
+ const {width,height,bounds,domain,sea,phi}=front.modelData;
  const field=front.colors?.field as Float32Array|undefined;
  const dx=(bounds[2]-bounds[0])/(width-1),dy=(bounds[3]-bounds[1])/(height-1);
  const samples=new Map<string,Point>();
  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
   const i=y*width+x;
-  if(!domain[i])continue;
+  if(!domain[i]||sea?.[i])continue;
   const red=(field?field[5*i]:phi[i])<0;
-  const across=x+1<width&&domain[i+1]&&((field?field[5*(i+1)]:phi[i+1])<0)!==red;
-  const down=y+1<height&&domain[i+width]&&((field?field[5*(i+width)]:phi[i+width])<0)!==red;
+  const across=x+1<width&&domain[i+1]&&!sea?.[i+1]&&((field?field[5*(i+1)]:phi[i+1])<0)!==red;
+  const down=y+1<height&&domain[i+width]&&!sea?.[i+width]&&((field?field[5*(i+width)]:phi[i+width])<0)!==red;
   if(!across&&!down)continue;
   const wx=bounds[0]+(x+(across ? .5 : 0))*dx,wy=bounds[3]-(y+(across ? 0 : .5))*dy;
   const key=Math.floor(wx/20000)+':'+Math.floor(wy/20000);

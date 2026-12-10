@@ -71,6 +71,7 @@ class FrontModel{
  declare changed: Float32Array;
  declare data: GridModel;
  declare domain: Uint8Array;
+ declare sea: Uint8Array | null;
  declare dx: number;
  declare dy: number;
  declare h: number;
@@ -141,7 +142,7 @@ class FrontModel{
  initialChanged?:Float32Array;
  initialAffected?:Uint8Array;
 
- constructor(m:GridModel){this.data=m;this.w=m.width;this.h=m.height;this.n=this.w*this.h;this.dx=(m.bounds[2]-m.bounds[0])/(this.w-1)/m.metric;this.dy=(m.bounds[3]-m.bounds[1])/(this.h-1)/m.metric;this.cell=Math.min(this.dx,this.dy);this.domain=Uint8Array.from(m.domain);this.initial=Float32Array.from(m.phi);this.mobility=new Float32Array(this.n);this.curvatureMobility=new Float64Array(this.n);this.arrowMobility=new Float32Array(this.n);
+ constructor(m:GridModel){this.data=m;this.w=m.width;this.h=m.height;this.n=this.w*this.h;this.dx=(m.bounds[2]-m.bounds[0])/(this.w-1)/m.metric;this.dy=(m.bounds[3]-m.bounds[1])/(this.h-1)/m.metric;this.cell=Math.min(this.dx,this.dy);this.domain=Uint8Array.from(m.domain);this.sea=m.sea?.length===this.n?Uint8Array.from(m.sea):null;this.initial=Float32Array.from(m.phi);this.mobility=new Float32Array(this.n);this.curvatureMobility=new Float64Array(this.n);this.arrowMobility=new Float32Array(this.n);
   this.pressureTransmission=new Float32Array(this.n);
   this.setFieldStrength(m.dynamics.fieldStrength??1);this.setTemperature(m.dynamics.temperatureStrength??1);
   this.driveBlocks=new DriveBlocks(this.n);
@@ -189,7 +190,8 @@ class FrontModel{
    this.heatWeight[i]=thermalWeight((m.bounds[0]+(i%this.w)*this.dx*m.metric)/patchSize,
     (m.bounds[3]-Math.floor(i/this.w)*this.dy*m.metric)/patchSize,seed);
    const resistance=m.evidence[i];
-   const amplitude=resistance>=0&&resistance<.2?smooth((resistance-.16)/.04):1;
+   const seaDamp=this.sea?.[i]?.15:1;
+   const amplitude=(resistance>=0&&resistance<.2?smooth((resistance-.16)/.04):1)*seaDamp;
    this.heatS[i]=hs*.86*amplitude;
    this.heatC[i]=hc*.86*amplitude;
   }
@@ -620,24 +622,25 @@ class FrontModel{
   }
   const m=this.data,interval=Math.max(1,Math.round(0.2/m.dt)),dtCheck=interval*m.dt;
   this.nextPocketTick=this.tick+interval;
-  const ac=this.activeCount,active=this.active,p=this.phi,dom=this.domain,w=this.w,h=this.h,cidArr=this.compId,q=this.bfsQueue,cm=this.cityMask,age=this.pocketAge;
+  const ac=this.activeCount,active=this.active,p=this.phi,dom=this.domain,sea=this.sea,w=this.w,h=this.h,cidArr=this.compId,q=this.bfsQueue,cm=this.cityMask,age=this.pocketAge;
   const b0=m.bounds[0],b3=m.bounds[3],metric=m.metric,sx=this.dx*metric,sy=this.dy*metric;
   const stamp=this.perimStamp,cells=this.bfsCells,perim=this.perimCells;
   cidArr.fill(-1);
   stamp.fill(0);
-  const compNeg:boolean[]=[],compEnemy:boolean[]=[],compCity:boolean[]=[],compSize:number[]=[];
+  const compNeg:boolean[]=[],compEnemy:boolean[]=[],compEnemyLand:boolean[]=[],compCity:boolean[]=[],compSize:number[]=[],compLandCount:number[]=[];
   const compPStart:number[]=[],compPEnd:number[]=[],compCx:number[]=[],compCy:number[]=[],compRadM:number[]=[];
-  let maxNegSize=0,maxNegId=-1,maxPosSize=0,maxPosId=-1,cellCursor=0,perimCursor=0;
+  let maxNegLand=0,maxNegSize=0,maxNegId=-1,maxPosLand=0,maxPosSize=0,maxPosId=-1,cellCursor=0,perimCursor=0,totalLandCells=0;
   for(let k=0;k<ac;k++){
    const root=active[k];if(cidArr[root]>=0)continue;
    const cid=compNeg.length,isNeg=p[root]<0,sMark=cid+1;
-   let qh=0,qt=0,touchesEnemy=false,hasCity=false,sumX=0,sumY=0;
+   let qh=0,qt=0,touchesEnemy=false,touchesEnemyLand=false,hasCity=false,landCount=0,sumX=0,sumY=0;
    let minGx=w,maxGx=0,minGy=h,maxGy=0,deepAbs=-1,deepX=0,deepY=0;
    const cStart=cellCursor,pStart=perimCursor;
    cidArr[root]=cid;q[qt++]=root;
    while(qh<qt){
-    const cur=q[qh++],gx=cur%w,gy=(cur-gx)/w;
+    const cur=q[qh++],gx=cur%w,gy=(cur-gx)/w,curIsSea=Boolean(sea?.[cur]);
     cells[cellCursor++]=cur;
+    if(!curIsSea)landCount++;
     const wx=b0+gx*sx,wy=b3-gy*sy,av=Math.abs(p[cur]);
     sumX+=wx;sumY+=wy;
     if(av>deepAbs){deepAbs=av;deepX=wx;deepY=wy;}
@@ -648,6 +651,7 @@ class FrontModel{
      if(!dom[ni])return;
      if((p[ni]<0)!==isNeg){
       touchesEnemy=true;
+      if(!curIsSea&&!sea?.[ni])touchesEnemyLand=true;
       if(stamp[ni]!==sMark){stamp[ni]=sMark;perim[perimCursor++]=ni;}
      }else if(cidArr[ni]<0){cidArr[ni]=cid;q[qt++]=ni;}
     };
@@ -660,18 +664,20 @@ class FrontModel{
    const cgx=Math.round((cx-b0)/sx),cgy=Math.round((b3-cy)/sy);
    if(cgx<0||cgx>=w||cgy<0||cgy>=h||cidArr[cgy*w+cgx]!==cid){cx=deepX;cy=deepY;}
    const radM=Math.max(this.cell*1.5,Math.hypot((maxGx-minGx+1)*this.dx,(maxGy-minGy+1)*this.dy)*0.5);
-   compNeg.push(isNeg);compEnemy.push(touchesEnemy);compCity.push(hasCity);compSize.push(qt);
+   compNeg.push(isNeg);compEnemy.push(touchesEnemy);compEnemyLand.push(touchesEnemyLand);compCity.push(hasCity);compSize.push(qt);compLandCount.push(landCount);
    compPStart.push(pStart);compPEnd.push(perimCursor);compCx.push(cx);compCy.push(cy);compRadM.push(radM);
-   if(isNeg){if(qt>maxNegSize){maxNegSize=qt;maxNegId=cid;}}
-   else{if(qt>maxPosSize){maxPosSize=qt;maxPosId=cid;}}
+   totalLandCells+=landCount;
+   if(isNeg){if(landCount>maxNegLand||(landCount===maxNegLand&&qt>maxNegSize)){maxNegLand=landCount;maxNegSize=qt;maxNegId=cid;}}
+   else{if(landCount>maxPosLand||(landCount===maxPosLand&&qt>maxPosSize)){maxPosLand=landCount;maxPosSize=qt;maxPosId=cid;}}
    void cStart;
   }
   const numComps=compNeg.length;
   const compIsPocket=new Uint8Array(numComps),compMaxAge=new Float32Array(numComps);
-  const protectedIds=protectedPocketComponents(m,cidArr,compSize,maxNegId,maxPosId);
+  const protectedIds=protectedPocketComponents(m,cidArr,compLandCount,maxNegId,maxPosId);
+  const pocketSizeThresh=(totalLandCells||ac)*0.15;
   for(let cid=0;cid<numComps;cid++){
    const mainId=compNeg[cid]?maxNegId:maxPosId;
-   if(!protectedIds[cid]&&compEnemy[cid]&&cid!==mainId&&(!compCity[cid]||compSize[cid]<ac*0.15))compIsPocket[cid]=1;
+   if(!protectedIds[cid]&&compEnemy[cid]&&compLandCount[cid]>0&&compEnemyLand[cid]&&cid!==mainId&&(!compCity[cid]||compLandCount[cid]<pocketSizeThresh))compIsPocket[cid]=1;
   }
   for(let k=0;k<ac;k++){
    const i=active[k],cid=cidArr[i];

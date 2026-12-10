@@ -2,7 +2,7 @@ import {apiFetch,loadEuropeCities,loadHistoricalCities} from '../../../2026-052-
 import {lonLatToMercator} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
 import type {Bounds,GridModel} from '../contracts/battle-types.js';
 
-type Grid = {width:number;height:number;bounds:Bounds;domain:ArrayLike<number>;cities?:GridModel['cities'];pocketGeography?:GridModel['pocketGeography']};
+type Grid = {width:number;height:number;bounds:Bounds;domain:ArrayLike<number>;sea?:ArrayLike<number>;cities?:GridModel['cities'];pocketGeography?:GridModel['pocketGeography']};
 const SMALL_POCKET_AREA_SHARE=0.02;
 
 function capitalCells(grid:Grid, capitals:Iterable<{x:number;y:number}>){
@@ -10,7 +10,7 @@ function capitalCells(grid:Grid, capitals:Iterable<{x:number;y:number}>){
  for(const {x,y} of capitals){
   if(x<west||x>east||y<south||y>north)continue;
   const i=Math.round((north-y)/(north-south)*(grid.height-1))*grid.width+Math.round((x-west)/(east-west)*(grid.width-1));
-  if(grid.domain[i])ids.add(i);
+  if(grid.domain[i]&&!grid.sea?.[i])ids.add(i);
  }
  return [...ids];
 }
@@ -38,37 +38,23 @@ function indexCoast(data:DataView){
  return {data,runs};
 }
 
-const sources=new WeakMap<typeof apiFetch,Map<string,ReturnType<typeof loadSources>>>();
-async function loadSources(fetcher:typeof apiFetch,historicalYear:number|null=null){
- if(historicalYear!==null){
-  const [coast,hist]=await Promise.all([fetcher('/water-coast.bin'),loadHistoricalCities(historicalYear,fetcher)]);
-  if(!coast.ok)throw Error('无法读取包围圈判定所需的海岸线数据');
-  const buffer=await coast.arrayBuffer();
-  const capitals=(hist.cities as {capital?:boolean;x:number;y:number}[]).filter(c=>c.capital).map(c=>({x:c.x,y:c.y}));
-  return {coast:indexCoast(new DataView(buffer)),capitals};
+const coastIndexes=new WeakMap<typeof apiFetch,Promise<ReturnType<typeof indexCoast>>>();
+function loadCoastIndex(fetcher:typeof apiFetch){
+ let pending=coastIndexes.get(fetcher);
+ if(!pending){
+  pending=fetcher('/water-coast.bin').then(async res=>{
+   if(!res.ok)throw Error('无法读取包围圈判定所需的海岸线数据');
+   return indexCoast(new DataView(await res.arrayBuffer()));
+  }).catch(error=>{coastIndexes.delete(fetcher);throw error;});
+  coastIndexes.set(fetcher,pending);
  }
- const [coast,cities,europe]=await Promise.all([fetcher('/water-coast.bin'),fetcher('/global-cities'),loadEuropeCities(fetcher)]);
- if(!coast.ok||!cities.ok)throw Error('无法读取包围圈判定所需的海岸线或首都数据');
- const [buffer,catalog]=await Promise.all([coast.arrayBuffer(),cities.json()]);
- const capitals=(catalog.cities as {capital:boolean;lon:number;lat:number}[]).filter(c=>c.capital)
-  .map(c=>lonLatToMercator(c.lon*Math.PI/180,c.lat*Math.PI/180));
- capitals.push(...europe.cities.filter((c:{capital?:boolean})=>c.capital));
- return {coast:indexCoast(new DataView(buffer)),capitals};
+ return pending;
 }
 
-export async function preparePocketGeography(grid:Grid,thirdCountries:Uint8Array,fetcher=apiFetch,historicalYear:number|null=null){
- if(grid.pocketGeography?.externalEdges)return;
- const key=historicalYear===null?'modern':String(Math.round(historicalYear));
- let byYear=sources.get(fetcher);
- if(!byYear){byYear=new Map();sources.set(fetcher,byYear);}
- let pending=byYear.get(key);
- if(!pending){
-  pending=loadSources(fetcher,historicalYear).catch(error=>{byYear!.delete(key);throw error;});
-  byYear.set(key,pending);
- }
- const {coast:{data,runs},capitals}=await pending;
- const {bounds:[west,south,east,north],width:w,height:h,domain}=grid;
- const dx=(east-west)/(w-1),dy=(north-south)/(h-1);
+function rasterizeCoastIndex(coast:ReturnType<typeof indexCoast>,bounds:Bounds,w:number,h:number){
+ const {data,runs}=coast;
+ const [west,south,east,north]=bounds;
+ const dx=(east-west)/Math.max(1,w-1),dy=(north-south)/Math.max(1,h-1);
  const rows=Array.from({length:h},()=>[] as number[]);
  for(const run of runs){
   if(run.east<west||run.north<south||run.south>north)continue;
@@ -88,10 +74,48 @@ export async function preparePocketGeography(grid:Grid,thirdCountries:Uint8Array
    sea[y*w+x]=1-((hits.length-j)%2);
   }
  }
+ return sea;
+}
+
+export async function rasterizeCoastSea(bounds:Bounds,w:number,h:number,fetcher=apiFetch):Promise<Uint8Array>{
+ const coast=await loadCoastIndex(fetcher);
+ return rasterizeCoastIndex(coast,bounds,w,h);
+}
+
+const sources=new WeakMap<typeof apiFetch,Map<string,ReturnType<typeof loadSources>>>();
+async function loadSources(fetcher:typeof apiFetch,historicalYear:number|null=null){
+ if(historicalYear!==null){
+  const [coast,hist]=await Promise.all([loadCoastIndex(fetcher),loadHistoricalCities(historicalYear,fetcher)]);
+  const capitals=(hist.cities as {capital?:boolean;x:number;y:number}[]).filter(c=>c.capital).map(c=>({x:c.x,y:c.y}));
+  return {coast,capitals};
+ }
+ const [coast,cities,europe]=await Promise.all([loadCoastIndex(fetcher),fetcher('/global-cities'),loadEuropeCities(fetcher)]);
+ if(!cities.ok)throw Error('无法读取包围圈判定所需的海岸线或首都数据');
+ const catalog=await cities.json();
+ const capitals=(catalog.cities as {capital:boolean;lon:number;lat:number}[]).filter(c=>c.capital)
+  .map(c=>lonLatToMercator(c.lon*Math.PI/180,c.lat*Math.PI/180));
+ capitals.push(...europe.cities.filter((c:{capital?:boolean})=>c.capital));
+ return {coast,capitals};
+}
+
+export async function preparePocketGeography(grid:Grid,thirdCountries:Uint8Array,fetcher=apiFetch,historicalYear:number|null=null,precomputedCoastSea?:Uint8Array){
+ if(grid.pocketGeography?.externalEdges)return;
+ const key=historicalYear===null?'modern':String(Math.round(historicalYear));
+ let byYear=sources.get(fetcher);
+ if(!byYear){byYear=new Map();sources.set(fetcher,byYear);}
+ let pending=byYear.get(key);
+ if(!pending){
+  pending=loadSources(fetcher,historicalYear).catch(error=>{byYear!.delete(key);throw error;});
+  byYear.set(key,pending);
+ }
+ const {coast,capitals}=await pending;
+ const {bounds,width:w,height:h,domain}=grid;
+ const sea=precomputedCoastSea&&precomputedCoastSea.length===w*h?precomputedCoastSea:rasterizeCoastIndex(coast,bounds,w,h);
  const externalEdges:number[]=[];
- const isExternal=(i:number)=>!domain[i]&&Boolean(sea[i]||thirdCountries[i]);
+ const isLand=(i:number)=>Boolean(domain[i])&&!grid.sea?.[i];
+ const isExternal=(i:number)=>Boolean(sea[i]||(!domain[i]&&thirdCountries[i]));
  for(let i=0;i<domain.length;i++){
-  if(!domain[i])continue;
+  if(!isLand(i))continue;
   const x=i%w;
   const v=Number(x>0&&isExternal(i-1))+Number(x<w-1&&isExternal(i+1));
   const hEdges=Number(i>=w&&isExternal(i-w))+Number(i+w<domain.length&&isExternal(i+w));
@@ -120,13 +144,14 @@ export function protectedPocketComponents(grid:Grid,labels:Int32Array,componentS
   lengths.vertical+=edges[j+1];lengths.horizontal+=edges[j+2];
  }
  if(external.size){
-  const {width:w,bounds:b}=grid,dx=(b[2]-b[0])/(w-1),dy=(b[3]-b[1])/(grid.height-1);
+  const {width:w,bounds:b,sea}=grid,dx=(b[2]-b[0])/(w-1),dy=(b[3]-b[1])/(grid.height-1);
   for(let i=0;i<labels.length;i++){
+   if(sea?.[i])continue;
    const id=labels[i],lengths=external.get(id);
    if(!lengths)continue;
    const x=i%w;
-   lengths.perimV+=Number(x===0||labels[i-1]!==id)+Number(x===w-1||labels[i+1]!==id);
-   lengths.perimH+=Number(i<w||labels[i-w]!==id)+Number(i+w>=labels.length||labels[i+w]!==id);
+   lengths.perimV+=Number(x===0||labels[i-1]!==id||Boolean(sea?.[i-1]))+Number(x===w-1||labels[i+1]!==id||Boolean(sea?.[i+1]));
+   lengths.perimH+=Number(i<w||labels[i-w]!==id||Boolean(sea?.[i-w]))+Number(i+w>=labels.length||labels[i+w]!==id||Boolean(sea?.[i+w]));
   }
   for(const [id,e] of external){
    const excess=(5*e.vertical-2*e.perimV)*dy+(5*e.horizontal-2*e.perimH)*dx;

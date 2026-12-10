@@ -117,10 +117,15 @@ function detectEnclosedPocketPerimeter(
   picked.push(next);
  }
  if(picked.length<2)return [];
+ const cgx=Math.max(0,Math.min(w-1,Math.round((comp.cx-b[0])/dx)));
+ const cgy=Math.max(0,Math.min(h-1,Math.round((b[3]-comp.cy)/dy)));
+ const cidx=cgy*w+cgx;
+ const centerSameSide=Boolean(model.domain[cidx])&&((getPhi(cidx)<0)===wantRed);
+ const degOffset=centerSameSide?0:180;
  return picked.map(p=>({
   x:Math.round(p.x),
   y:Math.round(p.y),
-  headingDegrees:(p.ang*180)/Math.PI
+  headingDegrees:(p.ang*180)/Math.PI+degOffset
  }));
 }
 

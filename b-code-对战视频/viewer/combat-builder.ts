@@ -5,7 +5,7 @@ import {NomosFrontModel} from './frontline-model.js';
 import type {Bounds,Drive,GridModel,Point,Scene} from '../contracts/battle-types.js';
 import type {AreaSelection,FactionTransition,SplitEntitySpec,WarFactions} from '../contracts/settlement.js';
 import {apiFetch} from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js';
-import {preparePocketGeography} from './pocket-geography.js';
+import {preparePocketGeography,rasterizeCoastSea} from './pocket-geography.js';
 import {EARTH_R,MERCATOR_WORLD_WIDTH} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
 import {hasHistoricalProvinces} from '../../../2026-052-NomosCore/b-code-图引擎/src/historical-administration.js';
 import {battleMap} from './map-geometry.js';
@@ -328,6 +328,33 @@ export function registerSplitTemporaryCapitals(
  }
 }
 
+function rasterThirdCountries(
+ countriesData:{countries?:{id:string;bounds:Bounds;rings:Point[][];components?:{bounds:Bounds;first:number;count:number}[]}[]},
+ excluded:ReadonlySet<string>,
+ borders:Record<string,Point[][][]>,
+ bounds:Bounds,
+ width:number,
+ height:number
+):Uint8Array{
+ const intersects=(b:Bounds)=>b[0]<=bounds[2]&&b[2]>=bounds[0]&&b[1]<=bounds[3]&&b[3]>=bounds[1];
+ const thirdCountries=new Uint8Array(width*height);
+ const mark=(rings:Point[][])=>{
+  const mask=rasterRings(rings,bounds,width,height);
+  for(let i=0;i<mask.length;i++)thirdCountries[i]|=mask[i];
+ };
+ for(const country of countriesData.countries??[]){
+  if(excluded.has(country.id)||Object.hasOwn(borders,country.id)||!intersects(country.bounds))continue;
+  const components=country.components?.filter(component=>intersects(component.bounds));
+  if(components?.length===0)continue;
+  const rings=country.rings;
+  mark(components?components.flatMap(({first,count})=>rings.slice(first,first+count)):rings);
+ }
+ for(const [id,polygons] of Object.entries(borders)){
+  if(!excluded.has(id)&&polygons.length&&intersects(polygonBounds(polygons)))mark(polygons.flat());
+ }
+ return thirdCountries;
+}
+
 export async function prepareBattlePocketGeography(model:GridModel,fetcher=apiFetch,options?:{
  countriesData?:{year?:number;countries:{id:string;bounds:Bounds;rings:Point[][];components?:{bounds:Bounds;first:number;count:number}[]}[]};
  participants?:readonly string[];
@@ -336,6 +363,8 @@ export async function prepareBattlePocketGeography(model:GridModel,fetcher=apiFe
  countryPolygons?:Record<string,Point[][][]>;
  splitEntities?:Record<string,SplitEntitySpec>;
  historicalYear?:number|null;
+ coastSea?:Uint8Array;
+ thirdCountries?:Uint8Array;
 }){
  if(model.pocketGeography?.externalEdges){
   registerSplitTemporaryCapitals(model,options?.splitEntities,options?.countryPolygons,options?.borders);
@@ -347,24 +376,11 @@ export async function prepareBattlePocketGeography(model:GridModel,fetcher=apiFe
  const excluded=new Set([...activeParticipants,...(options?.annexedCountries??[])]);
  const borders=options?.borders??{};
  const {bounds,width,height}=model;
- const intersects=(b:Bounds)=>b[0]<=bounds[2]&&b[2]>=bounds[0]&&b[1]<=bounds[3]&&b[3]>=bounds[1];
- const thirdCountries=new Uint8Array(width*height);
- const mark=(rings:Point[][])=>{
-  const mask=rasterRings(rings,bounds,width,height);
-  for(let i=0;i<mask.length;i++)thirdCountries[i]|=mask[i];
- };
- for(const country of data.countries){
-  if(excluded.has(country.id)||Object.hasOwn(borders,country.id)||!intersects(country.bounds))continue;
-  const components=country.components?.filter(component=>intersects(component.bounds));
-  if(components?.length===0)continue;
-  const rings=country.rings;
-  mark(components?components.flatMap(({first,count})=>rings.slice(first,first+count)):rings);
- }
- for(const [id,polygons] of Object.entries(borders)){
-  if(!excluded.has(id)&&polygons.length&&intersects(polygonBounds(polygons)))mark(polygons.flat());
- }
+ const thirdCountries=options?.thirdCountries&&options.thirdCountries.length===width*height
+  ?options.thirdCountries
+  :rasterThirdCountries(data,excluded,borders,bounds,width,height);
  const cityYear=options?.historicalYear??(typeof data?.year==='number'?data.year:null);
- await preparePocketGeography(model,thirdCountries,fetcher,cityYear);
+ await preparePocketGeography(model,thirdCountries,fetcher,cityYear,options?.coastSea);
  registerSplitTemporaryCapitals(model,options?.splitEntities,options?.countryPolygons,borders);
 }
 
@@ -624,6 +640,207 @@ function footprintContactBounds(parts:Map<string,number[][][][]>,redIds:string[]
  return Number.isFinite(contact[0])?contact:null;
 }
 
+// Maritime pairs face each other across coastal waters beyond any short land border.
+// Sweep boundary runs within regional maritime reach where coarse sea cells lie between them.
+function maritimeContactBounds(
+ parts:Map<string,number[][][][]>,
+ redIds:string[],
+ blueIds:string[],
+ borders:any[],
+ coarseBounds:Bounds,
+ coarseSea:Uint8Array,
+ cw:number,
+ ch:number
+):Bounds|null{
+ const runs:{box:Bounds;side:number}[]=[];
+ for(const [side,ids] of [redIds,blueIds].entries()){
+  for(const id of ids){
+   const raw=parts.get(id);
+   if(!raw?.length)continue;
+   const contacts=borders.filter((l:any)=>l.left===id||l.right===id).map((l:any)=>l.bounds as Bounds);
+   const regional=regionalPolygons(raw as Point[][][],contacts);
+   for(const box of polygonBoundaryRuns(regional))runs.push({box,side});
+  }
+ }
+ if(!runs.length)return null;
+ runs.sort((a,b)=>a.box[0]-b.box[0]);
+ const cdx=(coarseBounds[2]-coarseBounds[0])/Math.max(1,cw-1);
+ const cdy=(coarseBounds[3]-coarseBounds[1])/Math.max(1,ch-1);
+ const hasSeaInBox=(x0:number,y0:number,x1:number,y1:number)=>{
+  const gx0=Math.max(0,Math.floor((x0-coarseBounds[0])/cdx)-1);
+  const gx1=Math.min(cw-1,Math.ceil((x1-coarseBounds[0])/cdx)+1);
+  const gy0=Math.max(0,Math.floor((coarseBounds[3]-y1)/cdy)-1);
+  const gy1=Math.min(ch-1,Math.ceil((coarseBounds[3]-y0)/cdy)+1);
+  for(let gy=gy0;gy<=gy1;gy++){
+   const row=gy*cw;
+   for(let gx=gx0;gx<=gx1;gx++)if(coarseSea[row+gx])return true;
+  }
+  return false;
+ };
+ const active:[Bounds[],Bounds[]]=[[],[]];
+ const contact:Bounds=[Infinity,Infinity,-Infinity,-Infinity];
+ const maxGroundGap=220_000;
+ for(const {box,side} of runs){
+  const midLat=2*Math.atan(Math.exp(0.5*(box[1]+box[3])/EARTH_R))-Math.PI*0.5;
+  const maxMercGap=maxGroundGap/Math.max(0.2,Math.cos(midLat));
+  const others=active[1-side];
+  let kept=0;
+  for(const other of others){
+   if(other[2]<box[0]-maxMercGap)continue;
+   others[kept++]=other;
+   const south=Math.max(box[1],other[1]),north=Math.min(box[3],other[3]);
+   if(south>north+maxMercGap)continue;
+   const wx0=Math.min(box[0],other[0]),wy0=Math.min(box[1],other[1]);
+   const wx1=Math.max(box[2],other[2]),wy1=Math.max(box[3],other[3]);
+   if(!hasSeaInBox(wx0,wy0,wx1,wy1))continue;
+   contact[0]=Math.min(contact[0],wx0);contact[1]=Math.min(contact[1],wy0);
+   contact[2]=Math.max(contact[2],wx1);contact[3]=Math.max(contact[3],wy1);
+  }
+  others.length=kept;
+  active[side].push(box);
+ }
+ return Number.isFinite(contact[0])?contact:null;
+}
+
+class MinDistHeap {
+ private idx:Int32Array;
+ private dist:Float64Array;
+ size=0;
+ constructor(cap:number){
+  this.idx=new Int32Array(cap);
+  this.dist=new Float64Array(cap);
+ }
+ push(cell:number,d:number){
+  if(this.size>=this.idx.length){
+   const nextIdx=new Int32Array(this.idx.length*2);nextIdx.set(this.idx);this.idx=nextIdx;
+   const nextDist=new Float64Array(this.dist.length*2);nextDist.set(this.dist);this.dist=nextDist;
+  }
+  let pos=this.size++;
+  while(pos>0){
+   const parent=(pos-1)>>1;
+   if(this.dist[parent]<=d)break;
+   this.idx[pos]=this.idx[parent];
+   this.dist[pos]=this.dist[parent];
+   pos=parent;
+  }
+  this.idx[pos]=cell;
+  this.dist[pos]=d;
+ }
+ pop():[number,number]{
+  const topIdx=this.idx[0],topDist=this.dist[0];
+  const last=--this.size;
+  if(last>0){
+   const c=this.idx[last],d=this.dist[last];
+   let pos=0;
+   while(true){
+    const l=pos*2+1,r=l+1;
+    if(l>=last)break;
+    const best=r<last&&this.dist[r]<this.dist[l]?r:l;
+    if(this.dist[best]>=d)break;
+    this.idx[pos]=this.idx[best];
+    this.dist[pos]=this.dist[best];
+    pos=best;
+   }
+   this.idx[pos]=c;
+   this.dist[pos]=d;
+  }
+  return [topIdx,topDist];
+ }
+}
+
+function waterDistanceField(
+ w:number,
+ h:number,
+ bounds:Bounds,
+ water:Uint8Array,
+ seedMask:ArrayLike<number>,
+ excludeMask:ArrayLike<number>
+):Float64Array{
+ const n=w*h;
+ const dist=new Float64Array(n).fill(Infinity);
+ const heap=new MinDistHeap(Math.max(256,w+h));
+ for(let i=0;i<n;i++){
+  if(seedMask[i]&&!excludeMask[i]){dist[i]=0;heap.push(i,0);}
+ }
+ const dxWorld=(bounds[2]-bounds[0])/Math.max(1,w-1);
+ const dyWorld=(bounds[3]-bounds[1])/Math.max(1,h-1);
+ const rowScale=new Float64Array(h);
+ for(let y=0;y<h;y++){
+  const wy=bounds[3]-y*dyWorld;
+  const lat=2*Math.atan(Math.exp(wy/EARTH_R))-Math.PI*0.5;
+  rowScale[y]=Math.max(0.15,Math.min(1,Math.cos(lat)));
+ }
+ while(heap.size>0){
+  const [cur,d]=heap.pop();
+  if(d>dist[cur])continue;
+  const x=cur%w,y=(cur-x)/w;
+  const sx=dxWorld*rowScale[y],sy=dyWorld*rowScale[y];
+  for(let oy=-1;oy<=1;oy++){
+   const ny=y+oy;if(ny<0||ny>=h)continue;
+   for(let ox=-1;ox<=1;ox++){
+    if(!ox&&!oy)continue;
+    const nx=x+ox;if(nx<0||nx>=w)continue;
+    const ni=ny*w+nx;
+    if(!water[ni])continue;
+    const step=ox&&oy?Math.hypot(sx,sy):(ox?sx:sy);
+    const nd=d+step;
+    if(nd<dist[ni]){dist[ni]=nd;heap.push(ni,nd);}
+   }
+  }
+ }
+ return dist;
+}
+
+function buildMaritimeTheater(
+ w:number,
+ h:number,
+ bounds:Bounds,
+ ma:Uint8Array,
+ mb:Uint8Array,
+ coastSea:Uint8Array,
+ thirdCountries:Uint8Array
+):{seaMask:Uint8Array;distRed:Float64Array;distBlue:Float64Array}|null{
+ const n=w*h;
+ const water=new Uint8Array(n);
+ const isWarring=(i:number)=>Boolean(ma[i]||mb[i]);
+ for(let y=0;y<h;y++){
+  const row=y*w;
+  for(let x=0;x<w;x++){
+   const i=row+x;
+   if(ma[i]||mb[i]||thirdCountries[i])continue;
+   if(coastSea[i]){water[i]=1;continue;}
+   // Seal 1-cell polygon-vs-coastline slivers along shorelines.
+   let nearLand=false,nearCoast=false;
+   for(const ni of [x?i-1:-1,x+1<w?i+1:-1,y?i-w:-1,y+1<h?i+w:-1]){
+    if(ni<0)continue;
+    if(isWarring(ni))nearLand=true;
+    if(coastSea[ni])nearCoast=true;
+   }
+   if(nearLand&&nearCoast)water[i]=1;
+  }
+ }
+ const distRed=waterDistanceField(w,h,bounds,water,ma,mb);
+ const distBlue=waterDistanceField(w,h,bounds,water,mb,ma);
+ let minGapM=Infinity;
+ for(let i=0;i<n;i++){
+  if(!water[i])continue;
+  const s=distRed[i]+distBlue[i];
+  if(s<minGapM)minGapM=s;
+ }
+ if(!Number.isFinite(minGapM))return null;
+ const reachM=Math.max(320_000,Math.min(2_400_000,minGapM*0.75+220_000));
+ const corridorM=Math.max(520_000,Math.min(4_000_000,minGapM*1.35+320_000));
+ const seaMask=new Uint8Array(n);
+ let any=false;
+ for(let i=0;i<n;i++){
+  if(water[i]&&distRed[i]<=reachM&&distBlue[i]<=reachM&&(distRed[i]+distBlue[i])<=corridorM){
+   seaMask[i]=1;
+   any=true;
+  }
+ }
+ return any?{seaMask,distRed,distBlue}:null;
+}
+
 const fieldGrids=new WeakMap<typeof apiFetch,Map<string,Promise<EuropeFrontField>>>();
 function coalitionFrontField(bounds:Bounds,w:number,h:number,fetcher:typeof apiFetch,trafficRevision:string|undefined,landscapeModel:0|1){
  let grids=fieldGrids.get(fetcher);
@@ -834,6 +1051,14 @@ export async function buildCombatCoalition(
   }
  }
  const {flat:full,globe:globeBounds}=regionalExtent(countryParts,boxBorders,rawEdge);
+ const isEarthMap=Boolean(countriesData.globalBounds||countriesData.crs==='EPSG:3857');
+ if(isEarthMap&&!options.forcedBounds&&redIds.length&&blueIds.length){
+  const coarseSea=await rasterizeCoastSea(full,64,64,fetcher).catch(()=>null);
+  if(coarseSea){
+   const seaEdge=maritimeContactBounds(countryParts,redIds,blueIds,boxBorders,full,coarseSea,64,64);
+   if(seaEdge)rawEdge=unionBounds(rawEdge,seaEdge);
+  }
+ }
  const hasSplit=[...participating].some(id=>Boolean(options.splitEntities?.[id]));
  let bounds=options.forcedBounds?([...options.forcedBounds] as Bounds):computeCombatGridBounds(full,rawEdge,{requiredBounds:options.requiredBounds,tight:hasSplit});
  const edge=rawEdge??bounds;
@@ -868,17 +1093,24 @@ export async function buildCombatCoalition(
  }
  const domain=Array.from(ma,(v,i)=>v||mb[i]?1:0);
  if((redEntries.length&&!ma.some(v=>v))||(blueEntries.length&&!mb.some(v=>v)))throw Error('参战国家尺寸差异过大，当前网格无法保留小国');
- // Demote small coastal islands to ocean-like passive domain so they follow adjacent mainland occupation.
+ const excludedCountries=new Set([...participating,...(options.annexedCountries??[])]);
+ const thirdCountries=isEarthMap?rasterThirdCountries(countriesData,excludedCountries,baseBorders??{},bounds,w,h):undefined;
+ const coastSea=isEarthMap?await rasterizeCoastSea(bounds,w,h,fetcher).catch(()=>undefined):undefined;
+ const maritime=coastSea&&thirdCountries&&redIds.length&&blueIds.length
+  ?buildMaritimeTheater(w,h,bounds,ma,mb,coastSea,thirdCountries)
+  :null;
+ const seaMask=maritime?.seaMask;
+ // Demote small coastal islands outside the active maritime theater so they follow adjacent mainland occupation.
  {
   const total=w*h;
   const compId=new Int32Array(total).fill(-1);
-  const comps:Array<{id:number;cells:number[];red:number;blue:number;box:[number,number,number,number]}>=[];
+  const comps:Array<{id:number;cells:number[];red:number;blue:number;touchesSea:boolean;box:[number,number,number,number]}>=[];
   const q=new Int32Array(total);
   let totalLand=0;
   for(let i=0;i<total;i++){
    if(!domain[i]||compId[i]>=0)continue;
    const id=comps.length;
-   let qh=0,qt=0,red=0,blue=0;
+   let qh=0,qt=0,red=0,blue=0,touchesSea=false;
    let x0=w,y0=h,x1=-1,y1=-1;
    const cells:number[]=[];
    compId[i]=id;q[qt++]=i;
@@ -893,11 +1125,12 @@ export async function buildCombatCoalition(
      const nx=cx+ox,ny=cy+oy;
      if(nx<0||nx>=w||ny<0||ny>=h)continue;
      const ni=ny*w+nx;
+     if(seaMask?.[ni])touchesSea=true;
      if(domain[ni]&&compId[ni]<0){compId[ni]=id;q[qt++]=ni;}
     }
    }
    totalLand+=cells.length;
-   comps.push({id,cells,red,blue,box:[x0,y0,x1,y1]});
+   comps.push({id,cells,red,blue,touchesSea,box:[x0,y0,x1,y1]});
   }
   if(comps.length>1){
    let redMain=-1,redMax=0,blueMain=-1,blueMax=0;
@@ -914,7 +1147,7 @@ export async function buildCombatCoalition(
    while(changed){
     changed=false;
     for(const c of comps){
-     if(demoted[c.id]||c.id===redMain||c.id===blueMain||c.cells.length>maxCoastalCells)continue;
+     if(demoted[c.id]||c.touchesSea||c.id===redMain||c.id===blueMain||c.cells.length>maxCoastalCells)continue;
      const groundAreaKm2=c.cells.length*cellGroundKm*cellGroundKm;
      if(groundAreaKm2>8500)continue;
      // Check if there is a significantly larger landmass (or already-demoted coastal chain) within coastal proximity.
@@ -947,8 +1180,12 @@ export async function buildCombatCoalition(
    }
   }
  }
+ const landDomain=seaMask?Uint8Array.from(domain):undefined;
+ if(seaMask)for(let i=0;i<domain.length;i++)if(seaMask[i])domain[i]=1;
  const metric=Math.min((bounds[2]-bounds[0])/(w-1),(bounds[3]-bounds[1])/(h-1))/1500;
- const phi=Array.from({length:w*h},(_,i)=>ma[i]&&!mb[i]?-750:750);
+ const phi=Array.from({length:w*h},(_,i)=>seaMask?.[i]
+  ?(maritime!.distRed[i]<maritime!.distBlue[i]?-750:750)
+  :(ma[i]&&!mb[i]?-750:750));
  const nearest=new Array(w*h).fill(-1);
  const queue=new Int32Array(w*h);let qh=0,qt=0;
  for(let i=0;i<domain.length;i++)if(domain[i]){nearest[i]=i;queue[qt++]=i;}
@@ -971,6 +1208,18 @@ export async function buildCombatCoalition(
  const trafficRevision=options.trafficRevision;
  const landscapeModel=options.landscapeModel??1;
  const computedField=options.skipField?null:await coalitionFrontField(bounds,w,h,fetcher,trafficRevision,landscapeModel);
+ const evidence=computedField?Array.from(computedField.values):new Array(w*h).fill(0);
+ if(seaMask&&landDomain){
+  for(let y=0;y<h;y++){
+   const row=y*w;
+   for(let x=0;x<w;x++){
+    const i=row+x;
+    if(!seaMask[i])continue;
+    const coastal=(x>0&&landDomain[i-1])||(x+1<w&&landDomain[i+1])||(y>0&&landDomain[i-w])||(y+1<h&&landDomain[i+w]);
+    evidence[i]=Math.max(coastal?0.22:0.10,Math.min(0.32,evidence[i]));
+   }
+  }
+ }
  const countrySides:Record<string,0|1>={};
  for(const id of redIds)countrySides[id]=0;
  for(const id of blueIds)countrySides[id]=1;
@@ -985,8 +1234,10 @@ export async function buildCombatCoalition(
   ...(landscapeModel?{landscapeModel}:{}),
   thermalDamping:2,
   bounds:bounds as any,
-  width:w,height:h,dt:.1,metric,domain,phi,
-  evidence:computedField?Array.from(computedField.values):new Array(w*h).fill(0),
+  width:w,height:h,dt:.1,metric,domain,
+  ...(seaMask?{sea:Array.from(seaMask)}:{}),
+  phi,
+  evidence,
   nearest,drives,
   dynamics:{
    seed,stableSeconds:3,temperature:1,correlationGroundMetres:10000,correlationSeconds:1.3,thermalSpeedGroundMetresPerSecond:2600,
@@ -1001,8 +1252,9 @@ export async function buildCombatCoalition(
  // Real-world directories declare projected bounds (binary) or their CRS (JSON).
  // Local synthetic maps have their own geography.
  const pocketYear=options.historicalYear??(typeof countriesData?.year==='number'?countriesData.year:null);
- if(countriesData.globalBounds||countriesData.crs==='EPSG:3857')await prepareBattlePocketGeography(model,fetcher,{
-  countriesData,borders:baseBorders,countryPolygons:Object.fromEntries(countryParts),splitEntities:options.splitEntities,annexedCountries:options.annexedCountries,historicalYear:pocketYear
+ if(isEarthMap)await prepareBattlePocketGeography(model,fetcher,{
+  countriesData,borders:baseBorders,countryPolygons:Object.fromEntries(countryParts),splitEntities:options.splitEntities,annexedCountries:options.annexedCountries,historicalYear:pocketYear,
+  coastSea,thirdCountries
  });
  if(options.splitEntities)registerSplitTemporaryCapitals(model,options.splitEntities,Object.fromEntries(countryParts),baseBorders);
  const solver=new NomosFrontModel(model);solver.reinitialize();model.phi=Array.from(solver.phi);
@@ -1130,7 +1382,8 @@ export function projectEpochTransitionFields(
  const phi=new Float32Array(n),unbA=new Float32Array(n),unbB=new Float32Array(n);
  const sides=nextModel.countrySides||{};
 
- const dom=nextModel.domain;
+ const dom=nextModel.domain,seaMask=nextModel.sea;
+ const preLandSign=new Int8Array(n);
  for(let gy=0;gy<h;gy++){
   const wy=b[3]-gy*dy,py=(prevBounds[3]-wy)/pdy;
   for(let gx=0;gx<w;gx++){
@@ -1146,6 +1399,7 @@ export function projectEpochTransitionFields(
    phi[i]=sampleGridBilinear(prevPhi,prevW,prevH,px,py,ownerFallback);
    unbA[i]=sampleGridBilinear(prevUnbA,prevW,prevH,px,py,ownerFallback);
    unbB[i]=sampleGridBilinear(prevUnbB,prevW,prevH,px,py,ownerFallback);
+   if(!seaMask?.[i])preLandSign[i]=phi[i]<0?-1:1;
   }
  }
 
@@ -1280,6 +1534,36 @@ export function projectEpochTransitionFields(
   }
  }
 
+ if(seaMask){
+  let anyLandChanged=false;
+  const srcSign=new Int8Array(n),srcChanged=new Uint8Array(n),q=new Int32Array(n);
+  let qh=0,qt=0;
+  for(let i=0;i<n;i++){
+   if(!dom[i]||seaMask[i])continue;
+   const newSign=phi[i]<0?-1:1;
+   srcSign[i]=newSign;
+   if(newSign!==preLandSign[i]){srcChanged[i]=1;anyLandChanged=true;}
+   q[qt++]=i;
+  }
+  if(anyLandChanged){
+   while(qh<qt){
+    const cur=q[qh++],gx=cur%w,gy=(cur-gx)/w;
+    const chg=srcChanged[cur],sgn=srcSign[cur];
+    const visit=(ni:number)=>{
+     if(!dom[ni]||!seaMask[ni]||srcSign[ni])return;
+     srcSign[ni]=sgn;
+     srcChanged[ni]=chg;
+     if(chg){const v=sgn<0?-750:750;phi[ni]=v;unbA[ni]=v;unbB[ni]=v;}
+     q[qt++]=ni;
+    };
+    if(gx>0)visit(cur-1);
+    if(gx<w-1)visit(cur+1);
+    if(gy>0)visit(cur-w);
+    if(gy<h-1)visit(cur+w);
+   }
+  }
+ }
+
  const tmpModel=new NomosFrontModel(nextModel);
  for(const field of [phi,unbA,unbB]){
   tmpModel.phi.set(field);
@@ -1325,6 +1609,7 @@ export function projectExpandedGridFields(
    if(prevAffected)affected[i]=prevAffected[pi];
   }
  }
+
  const tmpModel=new NomosFrontModel(nextModel);
  for(const field of [phi,unbA,unbB]){
   tmpModel.phi.set(field);

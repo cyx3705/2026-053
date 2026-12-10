@@ -328,7 +328,7 @@ export async function loadControlRegions(
       const idx = row * model.width + col;
       if (!domain[idx]) continue;
       const d2 = (col - cx) * (col - cx) + (row - cy) * (row - cy);
-      if (d2 < bestAnyD2) { bestAnyD2 = d2; bestAny = idx; }
+      if (!model.sea?.[idx] && d2 < bestAnyD2) { bestAnyD2 = d2; bestAny = idx; }
       if (ownerCells[idx] && d2 < bestMaskedD2) {
        bestMaskedD2=d2;
        bestMasked=idx;

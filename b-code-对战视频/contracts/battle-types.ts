@@ -214,6 +214,7 @@ export interface Dynamics {
 }
 
 export interface GridModel extends BaseGridModel {
+  sea?: number[] | Uint8Array;
   participants?: [string, string];
   factions?: WarFactions;
   countrySides?: Record<string, 0 | 1>;

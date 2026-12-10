@@ -43,6 +43,8 @@ export class FrontlineGPU{
  texB:WebGLTexture;
  texEnv:WebGLTexture;
  texGuide:WebGLTexture;
+ texSea:WebGLTexture;
+ private hasSea=false;
  private paintTextures: [WebGLTexture, WebGLTexture];
  private paintFbo: WebGLFramebuffer;
  private paintProgram: WebGLProgram;
@@ -169,6 +171,12 @@ export class FrontlineGPU{
    return t;
   };
   this.texA=mkTex();this.texB=mkTex();this.texEnv=mkTex();this.texGuide=mkTex();
+  this.texSea=gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D,this.texSea);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
   this.paintTextures=[mkTex(),mkTex()];
   for(const texture of this.paintTextures){
    gl.bindTexture(gl.TEXTURE_2D,texture);
@@ -207,10 +215,10 @@ export class FrontlineGPU{
    void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0.,1.);}`));
   gl.attachShader(surface,compile(gl.FRAGMENT_SHADER,`#version 300 es
    precision highp float;
-   uniform sampler2D fieldA, fieldB, envField, domainMask, controlTexture, highlightTexture;
+   uniform sampler2D fieldA, fieldB, envField, domainMask, controlTexture, highlightTexture, seaField;
    uniform vec2 resolution, center, maskOffset, span, gridSpan;
    uniform float pixel, opacity, stripePeriod, stripeWidth, cellMetres, metricScale, simulationTime;
-   uniform bool useDomainMask, hasControl, hasHighlight, drawDomainOutline;
+   uniform bool useDomainMask, hasControl, hasHighlight, drawDomainOutline, hasSea;
    uniform int uGlowStyle;
    uniform vec3 colors[6];
    out vec4 color;
@@ -269,7 +277,7 @@ export class FrontlineGPU{
     bool outOfGrid=any(lessThan(groundUV,vec2(0.)))||any(greaterThan(groundUV,vec2(1.)));
     if(outOfGrid&&!useDomainMask)discard;
     float domain=useDomainMask?domainAt(uv):1.;
-    if(domain<.005&&(uGlowStyle==0||outOfGrid))discard;
+    if(domain<.005&&outOfGrid)discard;
 
     bool sideB=false;
     int baseIndex=0;
@@ -284,40 +292,79 @@ export class FrontlineGPU{
     float aheadPhi=0.;
     float edgeSeed=0.;
     float pushSignOut=1.;
+    float seaMask=0.;
+    bool seaFrag=false;
     if(domain<.005){
-     float envA=texture(envField,groundUV).a;
-     if(envA<.04)discard;
-     vec4 a0=sampleField(fieldA,groundUV);
-     vec3 env0=sampleField(envField,groundUV).rgb;
-     float advR=max(0.,a0.g-a0.r),advB=max(0.,a0.r-a0.b);
-     float leadAdv=max(advR,advB),counterAdv=min(advR,advB);
-     float netAdv=max(0.,leadAdv-0.65*counterAdv);
-     speed01=clamp(smoothstep(cellGround*0.28,cellGround*2.3,netAdv),0.,1.);
-     pushedMask=smoothstep(40.,260.,abs(a0.r-env0.g));
-     if(pushedMask<.005)discard;
-     float fwRough=max(fwidth(a0.r),max(pixel*0.45,1.));
-     float ambRadM=uGlowStyle==2?mix(min(8500.,fwRough*9.),min(25000.,fwRough*26.),speed01)
-                 :uGlowStyle==5?mix(min(7500.,fwRough*8.),min(21000.,fwRough*21.),speed01)
-                 :mix(min(6500.,fwRough*7.),min(18000.,fwRough*18.),speed01);
-     float distM=abs(a0.r);
-     float gFall=exp(-(distM*distM)/(ambRadM*ambRadM));
-     float eFall=exp(-distM/(ambRadM*0.58));
-     float ambStrength=pushedMask*smoothstep(0.04,0.75,envA)*mix(0.22,0.88,speed01)*(0.55*gFall+0.45*eFall);
-     if(uGlowStyle==3)ambStrength*=0.62;
-     else if(uGlowStyle==4)ambStrength*=0.72;
-     else if(uGlowStyle==2)ambStrength*=1.25;
-     float spillAlpha=clamp(ambStrength*0.30*opacity,0.,0.34);
-     if(spillAlpha<.004)discard;
-     vec3 slowCol=vec3(0.84,0.29,0.04);
-     vec3 fastCol=uGlowStyle==2?vec3(1.0,0.62,0.14):vec3(1.0,0.74,0.22);
-     vec3 spillRgb=mix(slowCol,fastCol,speed01);
-     if(uGlobeMode==1){
-      spillRgb=globeShadeOverlay(spillRgb,g,0.22);
-      spillAlpha*=limbFade;
-      if(uGlobeSolar==1)spillAlpha*=mix(0.80,1.0,globeSolarDayMask(g));
+     seaMask=hasSea?smoothstep(0.12,0.52,texture(seaField,groundUV).r):0.;
+     if(seaMask>0.01){
+      seaFrag=true;
+      vec4 a0=sampleField(fieldA,groundUV);
+      vec3 env0=sampleField(envField,groundUV).rgb;
+      float invMetric=1./max(metricScale,1e-4);
+      float edgeBand=cellGround*1.85;
+      float dPhiBase=0.;
+      if(abs(a0.r-env0.g)>40.){
+       vec2 edgeParts=mapEdgeFractal(rel,pixel,cellMetres);
+       float ridgeMask=smoothstep(.28,.78,env0.r);
+       dPhiBase=(edgeParts.x*(1.-ridgeMask)+edgeParts.y*(1.-ridgeMask*.30))*invMetric;
+      }
+      phiNowEdge=fractalPhi(a0.r,env0.g,dPhiBase,edgeBand,cellGround);
+      fwNow=max(fwidth(phiNowEdge),1e-4);
+      float bWeight=smoothstep(-0.75*fwNow,0.75*fwNow,phiNowEdge);
+      sideB=bWeight>=.5;
+      baseIndex=sideB?3:0;
+      float advR=max(0.,a0.g-a0.r),advB=max(0.,a0.r-a0.b);
+      float leadAdv=max(advR,advB),counterAdv=min(advR,advB);
+      float netAdv=max(0.,leadAdv-0.65*counterAdv);
+      speed01=clamp(smoothstep(cellGround*0.25,cellGround*2.2,netAdv),0.,1.);
+      pushedMask=uGlowStyle==0?0.:smoothstep(40.,220.,abs(a0.r-env0.g));
+      float pushSign=advR>=advB?1.:-1.;
+      pushSignOut=pushSign;
+      aheadPhi=phiNowEdge*pushSign;
+      absDistM=mix(abs(phiNowEdge),abs(a0.r),smoothstep(cellGround*0.75,cellGround*2.0,abs(a0.r)));
+      float wave1=sin(ground.x*0.000045+ground.y*0.000037+simulationTime*2.1);
+      float wave2=cos(ground.x*0.00011-ground.y*0.000089-simulationTime*1.6);
+      edgeSeed=0.5+0.32*wave1+0.18*wave2;
+      vec3 redSea=mix(colors[0],colors[1],0.45);
+      vec3 blueSea=mix(colors[3],colors[4],0.45);
+      rgb=mix(redSea,blueSea,bWeight);
+      front=1.-smoothstep(.35,2.1,abs(phiNowEdge)/fwNow);
+     }else{
+      if(uGlowStyle==0)discard;
+      float envA=texture(envField,groundUV).a;
+      if(envA<.04)discard;
+      vec4 a0=sampleField(fieldA,groundUV);
+      vec3 env0=sampleField(envField,groundUV).rgb;
+      float advR=max(0.,a0.g-a0.r),advB=max(0.,a0.r-a0.b);
+      float leadAdv=max(advR,advB),counterAdv=min(advR,advB);
+      float netAdv=max(0.,leadAdv-0.65*counterAdv);
+      speed01=clamp(smoothstep(cellGround*0.28,cellGround*2.3,netAdv),0.,1.);
+      pushedMask=smoothstep(40.,260.,abs(a0.r-env0.g));
+      if(pushedMask<.005)discard;
+      float fwRough=max(fwidth(a0.r),max(pixel*0.45,1.));
+      float ambRadM=uGlowStyle==2?mix(min(8500.,fwRough*9.),min(25000.,fwRough*26.),speed01)
+                  :uGlowStyle==5?mix(min(7500.,fwRough*8.),min(21000.,fwRough*21.),speed01)
+                  :mix(min(6500.,fwRough*7.),min(18000.,fwRough*18.),speed01);
+      float distM=abs(a0.r);
+      float gFall=exp(-(distM*distM)/(ambRadM*ambRadM));
+      float eFall=exp(-distM/(ambRadM*0.58));
+      float ambStrength=pushedMask*smoothstep(0.04,0.75,envA)*mix(0.22,0.88,speed01)*(0.55*gFall+0.45*eFall);
+      if(uGlowStyle==3)ambStrength*=0.62;
+      else if(uGlowStyle==4)ambStrength*=0.72;
+      else if(uGlowStyle==2)ambStrength*=1.25;
+      float spillAlpha=clamp(ambStrength*0.30*opacity,0.,0.34);
+      if(spillAlpha<.004)discard;
+      vec3 slowCol=vec3(0.84,0.29,0.04);
+      vec3 fastCol=uGlowStyle==2?vec3(1.0,0.62,0.14):vec3(1.0,0.74,0.22);
+      vec3 spillRgb=mix(slowCol,fastCol,speed01);
+      if(uGlobeMode==1){
+       spillRgb=globeShadeOverlay(spillRgb,g,0.22);
+       spillAlpha*=limbFade;
+       if(uGlobeSolar==1)spillAlpha*=mix(0.80,1.0,globeSolarDayMask(g));
+      }
+      color=vec4(spillRgb,spillAlpha);
+      return;
      }
-     color=vec4(spillRgb,spillAlpha);
-     return;
     }
     ivec2 mCell=ivec2(0);
     if(useDomainMask){
@@ -325,7 +372,9 @@ export class FrontlineGPU{
     }
     // An island narrower than a solver cell can still cover visible mask pixels.
     float homeSide=useDomainMask?texelFetch(domainMask,mCell,0).a:0.;
-    if(outOfGrid){
+    if(seaFrag){
+     // Maritime control zone and frontline computed above on !outOfGrid fragments.
+    }else if(outOfGrid){
      // Alpha encodes a categorical home side. Keep edge antialiasing in the coverage channel.
      if(homeSide<.1)discard;
      sideB=homeSide>=.5;
@@ -420,7 +469,7 @@ export class FrontlineGPU{
      }
     }
 
-    if(useDomainMask&&hasHighlight&&!outOfGrid){
+    if(!seaFrag&&useDomainMask&&hasHighlight&&!outOfGrid){
      vec2 starts=texture(highlightTexture,groundUV).rg;
      float start=(sideB?starts.g:starts.r)-1.;
      float u=(simulationTime-start)/${PROVINCE_FLASH_SECONDS.toFixed(1)};
@@ -429,9 +478,20 @@ export class FrontlineGPU{
      }
     }
 
-    float alpha=opacity*domain;
+    float alpha=seaFrag?(seaMask*clamp(opacity,0.25,1.)*mix(0.20,0.32,pushedMask)):(opacity*domain);
+    if(seaFrag){
+     float calmWeight=1.-pushedMask;
+     if(calmWeight>0.01){
+      float pxDistSea=abs(phiNowEdge)/fwNow;
+      float seaInk=calmWeight*(1.-smoothstep(1.3,2.5,pxDistSea));
+      float seaCore=calmWeight*(1.-smoothstep(0.35,1.15,pxDistSea));
+      rgb=mix(rgb,vec3(0.06,0.10,0.14),seaInk*0.78);
+      rgb=mix(rgb,vec3(0.96,0.78,0.34),seaCore*0.92);
+      alpha=max(alpha,seaMask*max(seaInk*0.62,seaCore*0.92));
+     }
+    }
     if(uGlowStyle==0){
-     rgb=mix(rgb,vec3(.08,.14,.13),front*.42);
+     if(!seaFrag)rgb=mix(rgb,vec3(.08,.14,.13),front*.42);
     }else if(pushedMask>.001&&!outOfGrid){
      float pxDist=abs(phiNowEdge)/fwNow;
      float pxAhead=aheadPhi/fwNow;
@@ -519,8 +579,9 @@ export class FrontlineGPU{
      float coreBlend=coreMask*mix(0.62,1.0,spEase);
      rgb=mix(rgb,coreCol,coreBlend);
      alpha=mix(alpha,max(alpha,mix(0.88,0.98,spEase)),clamp(coreMask*0.92+outerHalo*0.25,0.,1.));
+     if(seaFrag)alpha*=seaMask;
     }
-    if(useDomainMask&&drawDomainOutline){
+    if(!seaFrag&&useDomainMask&&drawDomainOutline){
      float innerRim=min(min(domainAt(uv+2.2*dx),domainAt(uv-2.2*dx)),
                         min(domainAt(uv+2.2*dy),domainAt(uv-2.2*dy)));
      float wideRim=min(min(domainAt(uv+6.5*dx),domainAt(uv-6.5*dx)),
@@ -542,8 +603,8 @@ export class FrontlineGPU{
   gl.linkProgram(surface);
   if(!gl.getProgramParameter(surface,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(surface)||'front surface link');
   this.surfaceUniforms=Object.fromEntries([
-   'fieldA','fieldB','envField','domainMask','controlTexture','highlightTexture','simulationTime',
-   'useDomainMask','hasControl','hasHighlight','drawDomainOutline','uGlowStyle',
+   'fieldA','fieldB','envField','domainMask','controlTexture','highlightTexture','seaField','simulationTime',
+   'useDomainMask','hasControl','hasHighlight','drawDomainOutline','hasSea','uGlowStyle',
    'resolution','center','maskOffset','span','gridSpan','pixel','opacity','colors',
    'stripePeriod','stripeWidth','cellMetres','metricScale',
   ].map(name=>[name,gl.getUniformLocation(surface,name)]));
@@ -658,6 +719,18 @@ export class FrontlineGPU{
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RG32F,this.width,this.height,0,gl.RG,gl.FLOAT,null);
   gl.bindTexture(gl.TEXTURE_2D,this.texEnv);
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,this.width,this.height,0,gl.RGBA,gl.FLOAT,env);
+  const seaArr=model.sea;
+  this.hasSea=Boolean(seaArr&&seaArr.length===n&&seaArr.some(Boolean));
+  gl.bindTexture(gl.TEXTURE_2D,this.texSea);
+  if(this.hasSea&&seaArr){
+   const seaBytes=new Uint8Array(n);
+   for(let i=0;i<n;i++)seaBytes[i]=seaArr[i]?255:0;
+   gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+   gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,this.width,this.height,0,gl.RED,gl.UNSIGNED_BYTE,seaBytes);
+   gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
+  }else{
+   gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,1,1,0,gl.RED,gl.UNSIGNED_BYTE,new Uint8Array([0]));
+  }
   this.fieldUploaded=false;
   this.uploadGuidance(model.guidance);
  }
@@ -849,10 +922,13 @@ export class FrontlineGPU{
   gl.uniform1i(u.controlTexture,4);
   gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,this.paintTextures[1]);
   gl.uniform1i(u.highlightTexture,5);
+  gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,this.texSea);
+  gl.uniform1i(u.seaField,6);
   gl.uniform1f(u.simulationTime,this.simulationTime);
   gl.uniform1i(u.useDomainMask,masked?1:0);
   gl.uniform1i(u.hasControl,this.hasPaint[0]?1:0);
   gl.uniform1i(u.hasHighlight,this.hasPaint[1]?1:0);
+  gl.uniform1i(u.hasSea,this.hasSea?1:0);
   gl.uniform1i(u.drawDomainOutline,scene.political.administrativeDomain||!regionState?.combatVisible?1:0);
   const rawGlow=(regionState as any)?.glowStyle??(regionState as any)?.frontGlowStyle??(globalThis as any).__nomosGlowStyle??new URLSearchParams(typeof location!=='undefined'?location.search:'').get('glowStyle');
   const parsedGlow=rawGlow!==null&&rawGlow!==undefined&&rawGlow!==''?Number(rawGlow):NaN;
