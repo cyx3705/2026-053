@@ -34,7 +34,7 @@ function selectFrontCities(t:BattleTelemetry,nearOnly:boolean){
  const majorLimit=nearOnly?16:8,minorLimit=nearOnly?12:6;
  const redId=t.participants[0],blueId=t.participants[1];
  const eligible=raw
-  .filter(c=>c.owner!=='Neutral'&&c.frontDistanceKm!==undefined)
+  .filter(c=>c.owner!=='Neutral'&&c.frontDistanceKm!==undefined&&!c.tooCloseToFront)
   .sort((a,b0)=>{
    const da=a.frontDistanceKm!,db=b0.frontDistanceKm!;
    if(Math.abs(da-db)>5)return da-db;

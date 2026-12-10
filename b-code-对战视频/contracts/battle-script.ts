@@ -376,30 +376,24 @@ export interface BattleMusicCue {
 }
 
 export const EVENT_DISPLAY_SECONDS=2.5;
-export const SITUATION_DISPLAY_SECONDS=8;
-export const MAX_VISIBLE_BATTLE_EVENTS=2;
+export const SITUATION_DISPLAY_SECONDS=4;
+export const MAX_VISIBLE_BATTLE_EVENTS=1;
+export const MIN_EVENT_GAP_SECONDS=1;
 
-/** Keeps event durations intact and delays overflow in one-second steps. */
+/** Keeps event durations intact and enforces non-overlapping display with >=1s gaps. */
 export function scheduleBattleEventDisplays<T extends {time:number;duration:number}>(events:readonly T[]):Map<T,number>{
  const startTimes=new Map<T,number>();
- let ends:number[]=[];
- let lastStart=-Infinity;
+ let prevEnd=-Infinity;
  for(const event of [...events].sort((a,b)=>a.time-b.time)){
-  let start=event.time+Math.max(0,Math.ceil(lastStart-event.time-1e-6));
-  ends=ends.filter(end=>end>start+1e-6);
-  if(ends.length>=MAX_VISIBLE_BATTLE_EVENTS){
-   start+=Math.max(1,Math.ceil(Math.min(...ends)-start-1e-6));
-   ends=ends.filter(end=>end>start+1e-6);
-  }
+  const start=Math.max(event.time,prevEnd+MIN_EVENT_GAP_SECONDS);
   startTimes.set(event,start);
-  ends.push(start+event.duration);
-  lastStart=start;
+  prevEnd=start+event.duration;
  }
  return startTimes;
 }
 
 export function defaultRoundEventOffset(index:number):number{
- return Math.floor(index/MAX_VISIBLE_BATTLE_EVENTS)*SITUATION_DISPLAY_SECONDS+(index%MAX_VISIBLE_BATTLE_EVENTS)*0.5;
+ return index*(SITUATION_DISPLAY_SECONDS+MIN_EVENT_GAP_SECONDS);
 }
 export {BATTLE_INTRO_DURATION} from './video-timing.js';
 export {DEFAULT_TERRAIN_LAYERS as BATTLE_TERRAIN_LAYERS} from '../../b-code-对战宿主/contracts/viewer-settings.js';
@@ -545,15 +539,13 @@ export function summarizeEventConcurrency(active:Array<Pick<BattleSituationEntry
   if(duration!==undefined)nextEventEndTime=Math.min(duration,nextEventEndTime);
   nextEventEndTime=Number(nextEventEndTime.toFixed(2));
  }
- const status:BattleConcurrencyTelemetry['status']=activeCount===0?'zero_gap':activeCount<2?'under_target':activeCount>3?'over_crowded':'optimal';
+ const status:BattleConcurrencyTelemetry['status']=activeCount===0?'zero_gap':activeCount>MAX_VISIBLE_BATTLE_EVENTS?'over_crowded':'optimal';
  const hint=activeCount===0
-  ?'当前活跃事件数为 0（违反最少 1 个活跃事件约束），请立即补充 2-3 个带点位的并发事件再推进。'
-  :activeCount<2
-   ?`当前仅 ${activeCount} 个活跃事件，建议再补充 1-2 个其他方向/点位的并发事件以保持 2-3 线并行。`
-   :activeCount>3
-    ?`当前同时存在 ${activeCount} 个事件（略多于 2-3 个建议区间），可先推进至最近到期事件 t=${nextEventEndTime}s 收尾再新增。`
-    :`并发数理想（${activeCount}/2-3 个活跃事件），可步进至最近事件结束点 t=${nextEventEndTime}s 继续规划下一步。`;
- return{activeCount,targetMin:2,targetMax:3,minRequired:1,status,nextEventEndTime,hint};
+  ?'当前活跃事件数为 0，请在合适时机补充事件再推进。'
+  :activeCount>MAX_VISIBLE_BATTLE_EVENTS
+   ?`当前同时存在 ${activeCount} 个事件（超过单事件限制 ${MAX_VISIBLE_BATTLE_EVENTS}），超出的事件将自动顺延并保持 >=${MIN_EVENT_GAP_SECONDS}s 间隔。`
+   :`当前显示 1 个事件，预计于 t=${nextEventEndTime}s 结束。`;
+ return{activeCount,targetMin:1,targetMax:MAX_VISIBLE_BATTLE_EVENTS,minRequired:1,status,nextEventEndTime,hint};
 }
 
 export interface BattleCameraKeyframe {
@@ -600,6 +592,7 @@ export function resolveMapMarkerOption(
   return {marker:opt as BattleMapMarkerKind};
  }
  if(typeof opt==='object'&&opt!==null&&!Array.isArray(opt)){
+  if('kind' in opt)throw Error('Unknown mapMarker field "kind": use "marker" for the icon kind');
   const kind=opt.marker??defaultKind;
   if(!BATTLE_MAP_MARKER_KINDS.includes(kind as BattleMapMarkerKind)){
    throw Error(`Unknown mapMarker.marker kind: ${String(kind)}`);
@@ -729,6 +722,7 @@ export interface BattleCityTelemetry {
  world:Point;
  frontDistanceKm?:number;
  reachable?:boolean;
+ tooCloseToFront?:boolean;
 }
 
 export interface BattleArbitrationMark {
@@ -785,7 +779,7 @@ export function createEmptyBattleScript(meta:Partial<BattleMeta>&{pair?:[string,
    title,
    seed:Number.isInteger(meta.seed)?meta.seed!:47,
    duration:Number.isFinite(meta.duration)&&meta.duration!>0?meta.duration!:120,
-   fps:Number.isInteger(meta.fps)&&meta.fps!>=1?meta.fps!:30,
+   fps:Number.isInteger(meta.fps)&&meta.fps!>=1?meta.fps!:60,
    resolution:meta.resolution||[2560,1440],
    includeIntro:meta.includeIntro??true,
    ...(meta.landscapeModel===1?{landscapeModel:1 as const}:{}),
@@ -1340,7 +1334,7 @@ export function parseBattleScript(source:string,options?:{requireAssets?:boolean
     ...(kv.title?{title:String(kv.title)}:{}),
     seed:Number.isFinite(kv.seed)?kv.seed:47,
     duration:Number.isFinite(kv.duration)?kv.duration:120,
-    fps:Number.isFinite(kv.fps)?kv.fps:30,
+    fps:Number.isFinite(kv.fps)?kv.fps:60,
     resolution:[Number.isInteger(rw)&&rw>=16?rw:2560,Number.isInteger(rh)&&rh>=16?rh:1440],
     includeIntro:introEnabled(kv.intro),
     ...(kv.viewerDynamics!==undefined&&introEnabled(kv.viewerDynamics)?{inheritViewerDynamics:true}:{}),

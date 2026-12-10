@@ -16,6 +16,7 @@ import {
  BATTLE_MAP_MARKER_KINDS,
  COUNTRY_ZH_NAMES,
  EVENT_DISPLAY_SECONDS,
+ MIN_EVENT_GAP_SECONDS,
  REFERENCE_GRID_CELL_METRES,
  SITUATION_DISPLAY_SECONDS,
  collectChronicleEvents,
@@ -251,7 +252,7 @@ function assertNoZeroEventGap(situations:BattleSituationEntry[],fromTime:number,
  const sorted=[...pts].sort((a,b)=>a-b);
  for(let i=0;i+1<sorted.length;i++){
   const a=sorted[i],b=sorted[i+1];
-  if(b-a<=0.25)continue;
+  if(b-a<=MIN_EVENT_GAP_SECONDS+0.25)continue;
   const mid=(a+b)*0.5;
   if(!activePool.some(s=>isSituationActiveAt(s,mid))){
    throw Error(`不允许 0 事件推进：时间段 [${a.toFixed(1)}s, ${b.toFixed(1)}s] 没有活跃的事件纪要。请在 commands[].event、events 或 nomos_write_situation 中至少保持 1 个活跃事件（建议 2–3 个并发事件）覆盖该推演时段；仅当确需收尾留白时可传 allowZeroEvents: true。`);
@@ -2148,7 +2149,7 @@ function rosterCountryId(country:string){
     ...(params.title?{title:params.title}:{}),
     seed:params.seed??47,
     duration:params.duration??120,
-    fps:params.fps??30,
+    fps:params.fps??60,
     resolution:params.resolution||[2560,1440],
     includeIntro:params.includeIntro??true
    },{temperatureMin:0,...persisted.dynamics});

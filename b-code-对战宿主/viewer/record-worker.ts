@@ -80,7 +80,7 @@ self.onmessage=async e=>{
  try{
   if(m.type==='init'){
    inFlight=0;
-   const width=m.width||2560,height=m.height||1440,fps=m.fps||30,bitrate=m.bitrate||14000000;
+   const width=m.width||2560,height=m.height||1440,fps=m.fps||60,bitrate=m.bitrate||14000000;
    const candidates:[string,string][]=[['vp09.00.41.08','V_VP9'],['vp8','V_VP8']];
    let chosen:[string,string]|null=null;
    for(const c of candidates){

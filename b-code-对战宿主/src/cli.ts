@@ -70,7 +70,7 @@ else if(action==='start'){
   ...(hasFlag('--duration')?{duration:Number(value('--duration','10'))}:action==='export'?{duration:Number(value('--duration','10'))}:{}),
   ...(hasFlag('--width')?{width:Number(value('--width','1920'))}:{}),
   ...(hasFlag('--height')?{height:Number(value('--height','1080'))}:{}),
-  ...(hasFlag('--fps')?{fps:Number(value('--fps','30'))}:{}),
+  ...(hasFlag('--fps')?{fps:Number(value('--fps','60'))}:{}),
   ...(hasFlag('--workers')?{workers:Number(value('--workers',''))}:{}),
   ...(hasFlag('--skip-intro')?{skipIntro:true}:{}),
   ...(hasFlag('--output')?{output:value('--output','')}:{}),

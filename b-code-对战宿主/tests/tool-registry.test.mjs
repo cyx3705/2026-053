@@ -57,6 +57,12 @@ test('MCP-011 lists one battle module entry and expands and routes its operation
   assert.equal(detail.operation,name);
   assert.deepEqual(detail.inputSchema,inputSchema);
  }
+ const atkDetail=body(await battle({action:'describe',operation:'nomos_attack_city'}));
+ assert.match(atkDetail.description,/10 座不同城市/);
+ assert.match(atkDetail.description,/同一时刻最多显示 1 个事件/);
+ assert.ok(atkDetail.notes.some(n=>n.includes('10 座不同城市')&&!n.includes('3座不同')));
+ const startDetail=body(await battle({action:'describe',operation:'nomos_start_battle'}));
+ assert.equal(startDetail.inputSchema.properties.fps.default,60);
  const operation='nomos_validate_script';
  const detail=body(await battle({action:'describe',operation}));
  const args={script:detail.inputSchema.properties.script.examples[0]};

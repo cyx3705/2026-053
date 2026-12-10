@@ -7,12 +7,12 @@ const root=new URL('../',import.meta.url);
 const result=await build({
  stdin:{
   contents:`export {validateBattleScript} from '../b-code-对战视频/contracts/script-validation.ts';
-    export {parseBattleScript,formatBattleScript} from '../b-code-对战视频/contracts/battle-script.ts';
+    export {parseBattleScript,formatBattleScript,createEmptyBattleScript,scheduleBattleEventDisplays,resolveMapMarkerOption,MAX_VISIBLE_BATTLE_EVENTS,MIN_EVENT_GAP_SECONDS,SITUATION_DISPLAY_SECONDS} from '../b-code-对战视频/contracts/battle-script.ts';
     export {computeIntroVisuals,computeIntroCamera,computeIntroGlobePose,INTRO_DURATION} from '../b-code-对战视频/viewer/record-intro.ts';`,
   resolveDir:fileURLToPath(root)
  },bundle:true,platform:'node',format:'esm',write:false
 });
-const {validateBattleScript,parseBattleScript,formatBattleScript,computeIntroVisuals,computeIntroCamera,computeIntroGlobePose,INTRO_DURATION}
+const {validateBattleScript,parseBattleScript,formatBattleScript,createEmptyBattleScript,scheduleBattleEventDisplays,resolveMapMarkerOption,MAX_VISIBLE_BATTLE_EVENTS,MIN_EVENT_GAP_SECONDS,SITUATION_DISPLAY_SECONDS,computeIntroVisuals,computeIntroCamera,computeIntroGlobePose,INTRO_DURATION}
  =await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
 
 test('validation and playback diagnose the same directive line',()=>{
@@ -44,7 +44,7 @@ test('timeline tracks, actual video frames, coverage gaps, and ending survive DS
  assert.equal(result.frames,330);
  assert.equal(result.tracks.situations,2);
  assert.equal(result.tracks.chronicles,1);
- assert.deepEqual(result.gaps,[{from:8,to:9}]);
+ assert.deepEqual(result.gaps,[{from:4,to:9}]);
  assert.equal(result.warnings.length,1);
  assert.deepEqual(result.ending,{kind:'treaty',time:10});
  assert.deepEqual(validateBattleScript(formatBattleScript(parsed)),{
@@ -123,4 +123,23 @@ test('peacetime opening script parses, round-trips, and configures pure politica
  assert.equal(gPose.scale,950);
  assert.equal(gPose.pitch,0);
  assert.equal(gPose.bearing,0);
+});
+
+test('events never overlap and keep >=1s gap, default fps is 60, and mapMarker rejects kind',()=>{
+ assert.equal(MAX_VISIBLE_BATTLE_EVENTS,1);
+ assert.equal(MIN_EVENT_GAP_SECONDS,1);
+ assert.equal(createEmptyBattleScript({pair:['Greece','Turkey']}).meta.fps,60);
+ assert.equal(parseBattleScript('battle Greece vs Turkey').meta.fps,60);
+
+ const e1={id:'e1',time:1,duration:SITUATION_DISPLAY_SECONDS};
+ const e2={id:'e2',time:2,duration:SITUATION_DISPLAY_SECONDS};
+ const e3={id:'e3',time:2,duration:2.5};
+ const starts=scheduleBattleEventDisplays([e1,e2,e3]);
+ const ordered=[e1,e2,e3].map(e=>({start:starts.get(e),end:starts.get(e)+e.duration})).sort((a,b)=>a.start-b.start);
+ for(let i=1;i<ordered.length;i++){
+  assert.ok(ordered[i].start>=ordered[i-1].end+1-1e-6,'consecutive events must keep >=1s separation');
+ }
+
+ assert.throws(()=>resolveMapMarkerOption({kind:'twist',country:'Italy'},'mobilize'),/use "marker"/);
+ assert.deepEqual(resolveMapMarkerOption({marker:'twist',country:'Italy'},'mobilize'),{marker:'twist',country:'Italy'});
 });

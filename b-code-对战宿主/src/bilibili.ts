@@ -262,27 +262,21 @@ async function resolveVideoTitle(script:BattleScript|null,folderDir:string|undef
  return normalizeVideoTitle(exported??script?.meta.title??'',normalizeVideoTitle(fallback));
 }
 
-function buildDefaults(script:BattleScript|null,title:string,descriptionMode:'minimal'|'timeline'|'custom'='timeline'){
+export function buildDefaults(script:BattleScript|null,title:string,_descriptionMode:'minimal'|'timeline'|'custom'='timeline'){
  const isShowcase=script?.meta.scenario==='showcase';
  const names=script?.meta.names;
+ const fps=script?.meta.fps??60;
  const lines:string[]=[
   isShowcase
-   ?`【${title}】使用 Nomos 二维连续场地图引擎渲染导出 2K 30fps 中国标准地图展示视频。`
-   :`【${title}】使用 Nomos 二维连续场地图引擎实时推演并导出 2K 30fps 视频。`
+   ?`【${title}】使用 Nomos 二维连续场地图引擎渲染导出 2K ${fps}fps 中国标准地图展示视频。`
+   :`【${title}】使用 Nomos 二维连续场地图引擎实时推演并导出 2K ${fps}fps 视频。`
  ];
  if(!isShowcase&&names?.length===2)lines.push(`交战双方：${names[0]}（红方） vs ${names[1]}（蓝方）`);
  if(script?.meta.duration)lines.push(`${isShowcase?'视频时长':'推演时长'}：${Math.round(script.meta.duration)} 秒（含 3D 球面全景开场转场）`);
- if(descriptionMode!=='minimal'&&script?.situations?.length){
-  lines.push(isShowcase?'巡礼节点：':'战局节点：');
-  for(const s of script.situations.slice(0,8)){
-   const sec=Math.round(s.time);
-   lines.push(`- ${sec}s ${s.title}${s.text?'：'+s.text.slice(0,80):''}`);
-  }
- }
  lines.push(
   isShowcase
    ?'中国地图数据来源合规性过审：依据中国官方标准行政区划与国界向量构建，完整呈现藏南、阿克赛钦、南海十段线与诸岛、台湾省及钓鱼岛等领土与海疆边界。'
-   :'地理底图与边界依据 Natural Earth / Mapzen / Sentinel-2 / Copernicus GHSL 等公开数据，纯架空娱乐推演。'
+   :'地理底图与边界依据 Natural Earth / Mapzen / Sentinel-2 / Copernicus GHSL 等公开数据，纯架空历史地图推演，仅供娱乐。'
  );
  return{
   title,

@@ -4,6 +4,8 @@ import {mkdtemp,mkdir,rm,utimes,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {listExportDirectory,previousExportSettings,readExportPage,readRenderSummary} from '../src/export-directory.ts';
+import {build} from 'esbuild';
+import {fileURLToPath} from 'node:url';
 
 test('MCP-005: export directory orders by time, finds named videos and hydrates selected folders',async t=>{
  const root=await mkdtemp(join(tmpdir(),'nomos-export-directory-'));
@@ -54,4 +56,26 @@ test('partial exports retain their source duration, clip window and effective ou
  assert.equal((await readExportPage(root,[folder]))[0].dur,1032);
  await assert.rejects(previousExportSettings(root,'../other'));
  await assert.rejects(previousExportSettings(root,'missing'));
+});
+
+test('bilibili auto description uses fixed text without battle situation nodes and defaults to 60fps',async()=>{
+ const srcBase=new URL('../src/',import.meta.url);
+ const compiled=await build({
+  stdin:{resolveDir:fileURLToPath(srcBase),contents:`export {buildDefaults} from './bilibili.ts';`},
+  bundle:true,platform:'node',format:'esm',packages:'external',write:false,
+  define:{'import.meta.url':JSON.stringify(new URL('bilibili.ts',srcBase).href)},
+  plugins:[{name:'playwright',setup(b){b.onResolve({filter:/^playwright$/},()=>({path:import.meta.resolve('playwright'),external:true}));}}]
+ });
+ const {buildDefaults}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
+ const res=buildDefaults({
+  version:1,
+  meta:{pair:['Greece','Turkey'],names:['希腊','土耳其'],title:'希腊 VS 土耳其',seed:47,duration:180,fps:60,resolution:[2560,1440],includeIntro:true},
+  initialDynamics:{fieldStrength:1,temperature:1},
+  orders:[],dynamicsChanges:[],
+  situations:[{id:'s1',time:1,title:'不该出现在简介',text:'详情'}],
+  cameras:[]
+ },'希腊 VS 土耳其','timeline');
+ assert.match(res.description,/2K 60fps/);
+ assert.equal(res.description.includes('战局节点'),false);
+ assert.equal(res.description.includes('不该出现在简介'),false);
 });

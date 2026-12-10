@@ -18,6 +18,21 @@ async function requestUrl(url:string,cmd:object){
 }
 const request=(cmd:object)=>requestUrl('/arbitration',cmd);
 
+function nextPoliticalTime(f:Front,transitions?:readonly FactionTransition[]):number{
+ let t=Number(f.time.toFixed(3));
+ for(const tr of transitions??[]){
+  const end=tr.time+tr.duration;
+  if(end>t)t=Number(end.toFixed(3));
+ }
+ return t;
+}
+
+function finishTransitionClock(f:Front,sc:NonNullable<Front['scene']>,tr:FactionTransition){
+ const end=Number((tr.time+tr.duration).toFixed(3));
+ sc.scenario.duration=Math.max(sc.scenario.duration,end);
+ if(f.time<end)f.time=end;
+}
+
 function sampleArbitrationFront(front:Front):Point[]{
  const {width,height,bounds,domain,sea,phi}=front.modelData;
  const field=front.colors?.field as Float32Array|undefined;
@@ -148,7 +163,7 @@ export class Arbitration {
   if(toSide===resolvedFrom)throw Error('目标阵营不能与原阵营相同');
   const tr:FactionTransition={
    id:`tr-switch-${subject}-${Date.now().toString(36)}`,
-   time:Number(f.time.toFixed(3)),
+   time:nextPoliticalTime(f,f.scene.transitions),
    duration:2.0,
    kind:'switch',
    country:subject,
@@ -159,6 +174,7 @@ export class Arbitration {
   };
   this.scene=f.scene;
   f.scene.transitions=[...(f.scene.transitions??[]),tr];
+  finishTransitionClock(f,f.scene,tr);
   const isNeutral=toSide==='neutral';
   const subName=COUNTRY_ZH_NAMES[subject]||subject;
   this.emitMarker({
@@ -189,7 +205,7 @@ export class Arbitration {
   if(annexed.has(country))throw Error(`${country} 已被吞并，无法入场`);
   const tr:FactionTransition={
    id:`tr-join-${country}-${Date.now().toString(36)}`,
-   time:Number(f.time.toFixed(3)),
+   time:nextPoliticalTime(f,f.scene.transitions),
    duration:2.0,
    country,
    fromSide:'neutral',
@@ -197,6 +213,7 @@ export class Arbitration {
   };
   this.scene=f.scene;
   f.scene.transitions=[...(f.scene.transitions??[]),tr];
+  finishTransitionClock(f,f.scene,tr);
   this.emitMarker({
    id:'auto-tr-'+tr.id,
    time:tr.time,
@@ -252,13 +269,14 @@ export class Arbitration {
    if(settlement)await this.promoteSettlementToTransition();
    const first=changes[0],side=declaration??first.toSide;
    const tr:FactionTransition={
-    id:'tr-alliance-'+crypto.randomUUID(),kind:'alliance',time:Number(f.time.toFixed(3)),
+    id:'tr-alliance-'+crypto.randomUUID(),kind:'alliance',time:nextPoliticalTime(f,scene.transitions),
     duration:EVENT_DISPLAY_SECONDS,
     changes,attackers:teams[side],defenders:teams[side==='red'?'blue':'red'],
     country:first?.country??teams[side][0],fromSide:first?.fromSide??side,toSide:first?.toSide??side,
     ...(declaration?{declaration}:{}),...(cmd.title?.trim()?{title:cmd.title.trim()}:{}),...(cmd.summary?.trim()?{summary:cmd.summary.trim()}:{}),
    };
    this.scene=scene;scene.transitions=[...(scene.transitions??[]),tr];
+   finishTransitionClock(f,scene,tr);
    if(cmd.mapMarker!==false){
     const marker=allianceMarkerSpec(tr,id=>this.resolveAnchor(id),id=>COUNTRY_ZH_NAMES[id]||id);
     this.emitMarker({...marker,id:'auto-tr-'+tr.id,time:tr.time,option:cmd.mapMarker??true});
@@ -389,12 +407,12 @@ export class Arbitration {
   if(this.current?.phase==='draft')throw Error('请先完成或取消当前草案');
   const {from,to}=cmd;
   if(!from||!to||from===to)throw Error('直接吞并须指定不同的被吞并国 from 与吞并方 to');
-  const clock=f.clockAt(f.time);
+  const tNow=nextPoliticalTime(f,f.scene.transitions);
+  const clock=f.clockAt(tNow);
   if(clock.annexed.includes(from))throw Error(`${from} 已被吞并`);
   const cur=clock.activeFactions;
   this.busy=true;
   try{
-   const tNow=Number(f.time.toFixed(3));
    const fromSide:FactionSide=cur.red.includes(from)?'red':cur.blue.includes(from)?'blue':'neutral';
    const toSide:FactionSide=cur.red.includes(to)?'red':cur.blue.includes(to)?'blue':'neutral';
    const settlement:Settlement={
@@ -422,6 +440,7 @@ export class Arbitration {
    await this.materialize(tr);
    this.scene=f.scene;
    f.scene.transitions=[...(f.scene.transitions??[]),tr];
+   finishTransitionClock(f,f.scene,tr);
    this.emitMarker({
     id:'auto-tr-'+tr.id,
     time:tr.time,
@@ -450,12 +469,12 @@ export class Arbitration {
   const slug=country.replace(/[^a-zA-Z0-9_-]/g,'')||'state';
   const newId=(cmd.newId?.trim()||`split-${slug}-${Date.now().toString(36)}`);
   const side:FactionSide=cmd.side==='red'||cmd.side==='blue'||cmd.side==='neutral'?cmd.side:'neutral';
-  const clock=f.clockAt(f.time);
+  const tNow=nextPoliticalTime(f,f.scene.transitions);
+  const clock=f.clockAt(tNow);
   if(clock.annexed.includes(country))throw Error(`${country} 已被吞并，无法分裂`);
   this.busy=true;
   try{
    const code=this.resolveCode(country,clock);
-   const tNow=Number(f.time.toFixed(3));
    const cur=clock.activeFactions;
    const fromSide:FactionSide=cur.red.includes(country)?'red':cur.blue.includes(country)?'blue':'neutral';
    if(!code||country===newId||clock.splitEntities[newId]||this.resolveCode(newId,clock))throw Error('分裂须指定已有母国和未使用的新政权编号');
@@ -507,6 +526,7 @@ export class Arbitration {
    };
    this.scene=f.scene;
    f.scene.transitions=[...(f.scene.transitions??[]),tr];
+   finishTransitionClock(f,f.scene,tr);
    this.emitMarker({
     id:'auto-tr-'+tr.id,
     time:tr.time,
@@ -532,11 +552,11 @@ export class Arbitration {
   if(this.current?.phase==='draft')throw Error('请先完成或取消当前草案');
   const country=cmd.country?.trim();
   if(!country||!cmd.city)throw Error('重定都须指定国家与目标首都城市');
-  const clock=f.clockAt(f.time);
+  const tNow=nextPoliticalTime(f,f.scene.transitions);
+  const clock=f.clockAt(tNow);
   if(clock.annexed.includes(country))throw Error(`${country} 已被吞并，无法重定都`);
   this.busy=true;
   try{
-   const tNow=Number(f.time.toFixed(3));
    const cur=clock.activeFactions;
    const curSide:FactionSide=cur.red.includes(country)?'red':cur.blue.includes(country)?'blue':'neutral';
    const citiesList=this.citiesResolver?.()??(this.front.scene as any)?.cities??[];
@@ -558,6 +578,7 @@ export class Arbitration {
    };
    this.scene=f.scene;
    f.scene.transitions=[...(f.scene.transitions??[]),tr];
+   finishTransitionClock(f,f.scene,tr);
    this.emitMarker({
     id:'auto-tr-'+tr.id,
     time:tr.time,
@@ -583,8 +604,9 @@ export class Arbitration {
   const countries=[...new Set((cmd.countries||[]).map(s=>String(s).trim()).filter(Boolean))];
   const newName=cmd.newName?.trim();
   if(countries.length<2||!newName)throw Error('整体合并须指定至少两个源国家与新政权名称');
-  const clock=f.clockAt(f.time);
-  const pendingMergers=(f.scene.transitions??[]).filter(tr=>tr.merge&&tr.time<=f.time&&tr.time+tr.duration>f.time);
+  const tNow=nextPoliticalTime(f,f.scene.transitions);
+  const clock=f.clockAt(tNow);
+  const pendingMergers=(f.scene.transitions??[]).filter(tr=>tr.merge&&tr.time<=tNow&&tr.time+tr.duration>tNow);
   for(const cid of countries){
    if(clock.annexed.includes(cid)||pendingMergers.some(tr=>tr.merge!.countries.includes(cid)))throw Error(`${cid} 已被合并或吞并`);
    if(!this.resolveCode(cid,clock)&&!clock.splitEntities[cid]&&!this.baseBordersAt?.(f.time)?.[cid]?.length){
@@ -610,7 +632,6 @@ export class Arbitration {
    :undefined;
   this.busy=true;
   try{
-   const tNow=Number(f.time.toFixed(3));
    const merge:MergeEntitySpec={
     id:newId,
     name:newName,
@@ -644,6 +665,7 @@ export class Arbitration {
    await this.materialize(tr);
    this.scene=f.scene;
    f.scene.transitions=[...(f.scene.transitions??[]),tr];
+   finishTransitionClock(f,f.scene,tr);
    this.emitMarker({
     id:'auto-tr-'+tr.id,
     time:tr.time,

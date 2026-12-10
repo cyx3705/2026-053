@@ -18,6 +18,7 @@ import {GlobeCamera,MERCATOR_WORLD_WIDTH,type GlobeFrame} from '../../../2026-05
 import {projectEventPoint} from './situation-hud.js';
 import type {Bounds,Camera,ControlRegionEntry,GridModel,Point,Scene,ScenarioSituation} from '../contracts/battle-types.js';
 import {CITY_ATTACK_FULL_FRONT_METRES,cityAttackDistanceScale,type BattleOrderItem} from './battle-orders.js';
+import {MIN_CITY_FRONT_DISTANCE_RATIO} from '../contracts/director.js';
 import {changesBattlefield,type FactionTransition,type SplitEntitySpec,type WarFactions} from '../contracts/settlement.js';
 import {
  CITY_ZH_NAMES,
@@ -359,7 +360,7 @@ export async function prepareSceneEpochPlans(countriesData:any,cities:any[],scen
    {
     seed:model.dynamics?.seed??47,
     duration:scene.scenario?.duration??180,
-    fps:scene.scenario?.fps??30,
+    fps:scene.scenario?.fps??60,
     resolution:scene.scenario?.resolution??[2560,1440],
     title:scene.title,
     trafficRevision:model.trafficRevision,
@@ -1415,13 +1416,25 @@ export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:nu
  const sea=m.sea;
  const compNeg:boolean[]=[],compSize:number[]=[],compLand:number[]=[],compEnemyLand:boolean[]=[];
  const frontPts:[number,number][]=[];
+ const landFrontPts:[number,number][]=[];
+ let landWest=Infinity,landSouth=Infinity,landEast=-Infinity,landNorth=-Infinity;
+ const addLandContact=(lx:number,ly:number)=>{
+  landFrontPts.push([lx,ly]);
+  if(lx<landWest)landWest=lx;if(lx>landEast)landEast=lx;
+  if(ly<landSouth)landSouth=ly;if(ly>landNorth)landNorth=ly;
+ };
  for(let i=0;i<n;i++){
   if(!m.domain[i])continue;
   const neg=phiAt(i)<0;
   if(!sea?.[i]){if(neg)redCount++;else blueCount++;}
   const ix=i%gw,iy=(i-ix)/gw;
-  if((ix+1<gw&&m.domain[i+1]&&(phiAt(i+1)<0)!==neg)||(iy+1<gh&&m.domain[i+gw]&&(phiAt(i+gw)<0)!==neg)){
-   frontPts.push([b[0]+ix*dx,b[3]-iy*dy]);
+  const px=b[0]+ix*dx,py=b[3]-iy*dy;
+  const rightEdge=ix+1<gw&&m.domain[i+1]&&(phiAt(i+1)<0)!==neg;
+  const downEdge=iy+1<gh&&m.domain[i+gw]&&(phiAt(i+gw)<0)!==neg;
+  if(rightEdge||downEdge)frontPts.push([px,py]);
+  if(!sea?.[i]){
+   if(rightEdge&&!sea?.[i+1])addLandContact(px+dx*0.5,py);
+   if(downEdge&&!sea?.[i+gw])addLandContact(px,py-dy*0.5);
   }
   if(cid[i]>=0)continue;
   const id=compNeg.length;
@@ -1439,6 +1452,7 @@ export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:nu
 
  const maxCityDistM=computeMaxCityAdvanceDistanceMetres(b,gw,gh);
  const nearMinorDistM=Math.max(60000,Math.min(180000,computeGeographicDistanceMetres([b[0],b[1]],[b[2],b[3]])*0.16));
+ const minLandFrontM=landFrontPts.length?computeGeographicDistanceMetres([landWest,landSouth],[landEast,landNorth])*MIN_CITY_FRONT_DISTANCE_RATIO:0;
  const total=Math.max(1,redCount+blueCount);
  const isPeacetime=Boolean(frontline.scene?.peacetime);
  const activeFactions=frontline.activeFactions?.()??m.factions??(isPeacetime?{red:[],blue:[]}:{
@@ -1470,6 +1484,7 @@ export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:nu
  const extraCities:BattleCityTelemetry[]=[];
  const seenNames=new Set<string>();
  let nearestFront:ReturnType<typeof indexFrontDistance>|undefined;
+ let nearestLandFront:ReturnType<typeof indexFrontDistance>|undefined;
  const orderedCities=[...(citiesList||[]).filter(c=>!c?.minor),...(citiesList||[]).filter(c=>!!c?.minor)];
  for(const c of orderedCities){
   const normKey=String(c?.name||'').trim().toLowerCase();
@@ -1500,12 +1515,18 @@ export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:nu
   }
   let frontDistanceKm:number|undefined;
   let reachable:boolean|undefined;
+  let tooCloseToFront:boolean|undefined;
   if(inBounds&&owner!=='Neutral'&&frontPts.length){
    nearestFront??=indexFrontDistance(frontPts);
    const minDistM=nearestFront([c.x,c.y]);
    if(Number.isFinite(minDistM)){
     frontDistanceKm=Math.round(minDistM/1000);
     reachable=minDistM<=maxCityDistM;
+   }
+   if(minLandFrontM>0&&landFrontPts.length){
+    nearestLandFront??=indexFrontDistance(landFrontPts);
+    const landDistM=nearestLandFront([c.x,c.y]);
+    if(Number.isFinite(landDistM)&&landDistM<minLandFrontM)tooCloseToFront=true;
    }
   }
   const nx=Math.round(sx/w*1000),ny=Math.round(sy/h*1000);
@@ -1516,7 +1537,8 @@ export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:nu
    ...(c.provincial?{provincial:true}:{}),...(c.minor?{minor:true}:{}),
    ...(Number.isFinite(popVal)&&popVal>0?{pop:popVal}:{}),
    owner,homeSide,inView,norm:[nx,ny],world:[Math.round(c.x),Math.round(c.y)],
-   ...(frontDistanceKm!==undefined?{frontDistanceKm,reachable}:{})
+   ...(frontDistanceKm!==undefined?{frontDistanceKm,reachable}:{}),
+   ...(tooCloseToFront?{tooCloseToFront:true}:{})
   };
   const nearMinor=Boolean(c.minor&&frontDistanceKm!==undefined&&frontDistanceKm*1000<=nearMinorDistM);
   if(inView)inViewCities.push(item);

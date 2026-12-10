@@ -980,7 +980,7 @@ const DEFAULT_PEACETIME_BOUNDS:Bounds=[-3757032.814272983,2504688.542848654,6261
 export function buildPeacetimeScene(options:BuildCombatOptions={}):{scene:Scene;model:GridModel}{
  const bounds:Bounds=options.bounds??DEFAULT_PEACETIME_BOUNDS;
  const w=32,h=32,n=w*h;
- const seed=options.seed??47,duration=options.duration??120,fps=options.fps??30,resolution=options.resolution||[2560,1440];
+ const seed=options.seed??47,duration=options.duration??120,fps=options.fps??60,resolution=options.resolution||[2560,1440];
  const factions:WarFactions={red:[],blue:[]};
  const model:GridModel={
   participants:undefined,
@@ -1285,7 +1285,7 @@ export async function buildCombatCoalition(
    participants:pairParticipants,
    generator:isSinglePair?'neighbor-front-v1':'coalition-front-v1',
    seed,duration,
-   fps:options.fps??30,resolution:options.resolution||[2560,1440],
+   fps:options.fps??60,resolution:options.resolution||[2560,1440],
    commands:[],events:[]
   },
   political:{
@@ -1791,7 +1791,7 @@ export async function rebuildCombatGridForBounds(
  const built=await buildCombatCoalition(countriesData,cities,redEntries,blueEntries,{
   seed:dyn?.seed??scene.scenario?.seed??47,
   duration:scene.scenario?.duration??prevModel.campaign?.duration??300,
-  fps:scene.scenario?.fps??30,
+  fps:scene.scenario?.fps??60,
   resolution:scene.scenario?.resolution??[2560,1440],
   title:scene.title,
   trafficRevision:prevModel.trafficRevision,

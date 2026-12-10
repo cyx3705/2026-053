@@ -1,6 +1,8 @@
 import {defineToolModule,type ToolBinding,type ToolContext,type ToolMethod,type ToolSchema} from '../../b-code-对战宿主/contracts/tool-sdk.js';
 import type {NomosDirector} from './director.js';
+import {BATTLE_MAP_MARKER_KINDS} from '../contracts/battle-script.js';
 import {battleCommandHints,battleCommandTools,battleMcpCommands,battleMcpTool} from '../contracts/command-bindings.js';
+import {DIRECTOR_ROUND_SECONDS,MIN_AI_CITY_TARGETS,MIN_AI_ROUND_EVENTS,MIN_CITY_FRONT_DISTANCE_RATIO} from '../contracts/director.js';
 import {battleToolCatalog} from '../contracts/tool-catalog.js';
 import {battleToolGroups} from '../contracts/tool-groups.js';
 import {battleDiplomacyTools,battleDirectingTools,isolatedBattleNote,validScriptExample} from './tool-schemas.js';
@@ -10,12 +12,12 @@ const groups={...battleToolGroups,narrative:'画面与叙事',music:'音乐'};
 const schemas=[...battleDiplomacyTools,...battleDirectingTools];
 const {orders,timeline}=battleMcpCommands;
 const markerTools=new Set<string>(schemas.filter(schema=>'mapMarker' in schema.inputSchema.properties).map(schema=>schema.name));
-const markerNote='外交操作自动使用对应国家首都。自定义标识可在 mapMarker 填 country，宣战或流亡可用 targetCountry 指定目的国。';
+const markerNote=`外交操作自动使用对应国家首都。mapMarker 可传布尔值、图标类型（${BATTLE_MAP_MARKER_KINDS.join('/')}）或对象 { marker, country, targetCountry, title, point, to, scale }；宣战或流亡可用 targetCountry 指定目的国。`;
 function notesFor(names:readonly string[]){
  const notes:string[]=[];
  if(names.some(name=>markerTools.has(name)))notes.push(markerNote);
  if(names.some(name=>name==='nomos_start_battle'||name==='nomos_resume_battle'))notes.push(isolatedBattleNote);
- if(names.includes(orders))notes.push('attacks 至少含3座不同城市，每项填写 city、title，delaySeconds 可指定本轮开始后的秒数，省略为0。城市进攻及普通时间推进每轮20秒。两侧城市按距战线公里数排序。');
+ if(names.includes(orders))notes.push(`attacks 至少含 ${MIN_AI_CITY_TARGETS} 座不同城市，每轮至少 ${MIN_AI_ROUND_EVENTS} 条战报（可填 title/text）；delaySeconds 省略时自动排期。城市进攻及普通时间推进每轮 ${DIRECTOR_ROUND_SECONDS} 秒。同一时刻最多显示 1 条事件且相邻事件至少间隔 1 秒。两侧城市按距战线公里数排序，且已过滤低于当前战线尺幅 ${MIN_CITY_FRONT_DISTANCE_RATIO*100}% 阈值（过近）的城市。`);
  if(names.includes(battleMcpCommands.finish))notes.push('可处理全局停战、带割地的改盟、单独媾和及投降草案。确认时可附图上标识，终局和约可用 continueAfter 转为阶段条约。');
  if(names.some(name=>name===battleMcpCommands.provinces||name===battleMcpCommands.counties||name===battleMcpCommands.cut))notes.push('预览只给实际绘制的标签发回对应坐标。临时代号仅与图像回执的 view 和当前草案版本配合使用。');
  if(names.includes('nomos_split_country'))notes.push('regions 可传 {point, level}（EPSG:3857 米）、区划名称或 country:ISO3。');

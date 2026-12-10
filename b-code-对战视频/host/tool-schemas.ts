@@ -1,9 +1,27 @@
+import {BATTLE_MAP_MARKER_KINDS} from '../contracts/battle-script.js';
 import {battleMcpCommands} from '../contracts/command-bindings.js';
 import {DIRECTOR_ROUND_SECONDS,MAX_CITY_ADVANCE_GAP_SECONDS,MIN_AI_CITY_TARGETS,MIN_AI_ROUND_EVENTS,MIN_CITY_FRONT_DISTANCE_RATIO} from '../contracts/director.js';
 
 const PAIR_SCHEMA={type:'array',minItems:2,maxItems:2,items:{type:'number'}};
-// The full marker contract is on diplomatic tools; the per-method notes link to it.
-const MARKER_SCHEMA={type:['boolean','string','object']};
+const MARKER_SCHEMA={
+ anyOf:[
+  {type:'boolean'},
+  {type:'string',enum:[...BATTLE_MAP_MARKER_KINDS]},
+  {
+   type:'object',
+   additionalProperties:false,
+   properties:{
+    marker:{type:'string',enum:[...BATTLE_MAP_MARKER_KINDS]},
+    title:{type:'string'},
+    country:{type:'string'},
+    targetCountry:{type:'string'},
+    point:{},
+    to:{},
+    scale:{type:'number',minimum:0.5,maximum:2.5}
+   }
+  }
+ ]
+};
 const CHRONICLE_PROPERTIES={
  id:{type:'string'},
  kind:{enum:['war_decl','treaty','split','annex','switch','custom']},
@@ -310,7 +328,7 @@ export const battleDirectingTools=[
     title:{type:'string',maxLength:80},
     seed:{type:'integer',default:47},
     duration:{type:'number',default:120},
-    fps:{type:'integer',default:30},
+    fps:{type:'integer',default:60},
     resolution:{type:'array',items:{type:'integer'},minItems:2,maxItems:2,default:[2560,1440]},
     includeIntro:{type:'boolean',default:true},
     daylight:{type:'boolean',default:true},
@@ -337,7 +355,7 @@ export const battleDirectingTools=[
  },
  {
   name:battleMcpCommands.orders,
-  description:`每轮固定 ${DIRECTOR_ROUND_SECONDS} 秒，至少推进 ${MIN_AI_CITY_TARGETS} 座不同城市，且至少有 ${MIN_AI_ROUND_EVENTS} 条地图事件在轮内开始显示。两次城市推进的启动间隔最多 ${MAX_CITY_ADVANCE_GAP_SECONDS} 秒，含跨轮和轮尾空档。可省略部分城市的战报。目标与陆上战线的距离须达到战线尺幅的 ${MIN_CITY_FRONT_DISTANCE_RATIO*100}%。同一时刻最多显示 2 个事件，超出的逐秒顺延。返回红蓝两侧城市和距战线公里数。`,
+  description:`每轮固定 ${DIRECTOR_ROUND_SECONDS} 秒，至少推进 ${MIN_AI_CITY_TARGETS} 座不同城市，且至少有 ${MIN_AI_ROUND_EVENTS} 条地图事件在轮内开始显示。两次城市推进的启动间隔最多 ${MAX_CITY_ADVANCE_GAP_SECONDS} 秒，含跨轮和轮尾空档。可省略部分城市的战报。目标与陆上战线的距离须达到战线尺幅的 ${MIN_CITY_FRONT_DISTANCE_RATIO*100}%（城市列表已提前过滤低于阈值的城市）。同一时刻最多显示 1 个事件，且相邻事件至少间隔 1 秒，超出的自动顺延。返回红蓝两侧城市和距战线公里数。`,
   inputSchema:{
    type:'object',
    required:['attacks'],

@@ -27,6 +27,11 @@ export function connectLiveMap(handlers:{
   unpackFloatMembers(geometry.model);
   return geometry;
  }
+ function syncLiveUrl(id:string){
+  const url=new URL(location.href);
+  url.searchParams.set('live',id);
+  history.replaceState(history.state,'',url);
+ }
  async function refresh(){
   if(loading)return;
   loading=true;
@@ -38,13 +43,18 @@ export function connectLiveMap(handlers:{
     const r=await fetch('/live/map?'+new URLSearchParams({history:String(historyId),session:current?.session??''}));
     if(!r.ok)throw Error('共享地图读取失败');
     const session=r.headers.get('X-Nomos-Session'),hint=r.headers.get('X-Nomos-Geometry');
-    const fetchAhead=session&&hint!==null&&(!requested||requested===session)&&(current?.session!==session||Number(hint)!==geometryId);
+    if(session&&requested&&requested!==session){requested=session;syncLiveUrl(session);}
+    const fetchAhead=session&&hint!==null&&(current?.session!==session||Number(hint)!==geometryId);
     const [map,ahead]:[MapSnapshot,any]=await Promise.all([r.json(),fetchAhead?fetchGeometry(Number(hint),session):undefined]);
     if(token!==generation)return;
-    if(!map.session||!map.field||requested&&requested!==map.session){
+    if(!map.session||!map.field){
      if(current)handlers.leave();
      current=undefined;geometryId=-1;painted=seen;
-     clock.textContent=map.session?'该局已结束':'等待开局';continue;
+     clock.textContent='等待开局';continue;
+    }
+    if(requested&&requested!==map.session){
+     requested=map.session;
+     syncLiveUrl(map.session);
     }
     const first=current?.session!==map.session;
     let geometry;
@@ -86,6 +96,10 @@ export function connectLiveMap(handlers:{
   stream.onmessage=e=>{
    connected=true;status=JSON.parse(e.data) as LiveState;available=status.session;
    if(!open){if(available&&available!==ignored)select(true,'',false);return;}
+   if(available&&requested&&available!==requested){
+    requested=available;
+    syncLiveUrl(available);
+   }
    if(current&&current.session===available&&current.frame===status.frame){caption(status);return;}
    version++;void refresh();
   };

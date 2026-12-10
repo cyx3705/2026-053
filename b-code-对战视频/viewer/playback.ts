@@ -207,7 +207,7 @@ export function createBattlePlayback(deps:PlaybackContext){
    thermalDamping:frontline.modelData?.thermalDamping,
    seed:frontline.modelData?.dynamics?.seed??47,
    duration:dur,
-   fps:liveScriptPlan?.script.meta.fps??30,
+   fps:liveScriptPlan?.script.meta.fps??60,
    resolution:liveScriptPlan?.script.meta.resolution??[2560,1440],
    ...(combatLayer.historicalYear!==null?{historicalYear:combatLayer.historicalYear}:{}),
    includeIntro:liveScriptPlan?.script.meta.includeIntro??true,
@@ -274,7 +274,7 @@ export function createBattlePlayback(deps:PlaybackContext){
     script=normalizeBattleScript(raw);
    }else if(raw&&typeof raw==='object'&&raw.schemaVersion===8&&Array.isArray(raw.scenario?.commands)){
     const participants=Array.isArray(raw.participants)&&raw.participants.length>=2?raw.participants as [string,string]:undefined;
-    const converted=createEmptyBattleScript({...(participants?{pair:participants}:{scenario:'showcase'}),title:String(raw.title||'已编译场景'),seed:Number(raw.scenario?.seed??47),duration:Number(raw.scenario?.duration??180),fps:Number(raw.scenario?.fps??30),resolution:Array.isArray(raw.scenario?.resolution)&&raw.scenario.resolution.length===2?raw.scenario.resolution:[2560,1440],includeIntro:true});
+    const converted=createEmptyBattleScript({...(participants?{pair:participants}:{scenario:'showcase'}),title:String(raw.title||'已编译场景'),seed:Number(raw.scenario?.seed??47),duration:Number(raw.scenario?.duration??180),fps:Number(raw.scenario?.fps??60),resolution:Array.isArray(raw.scenario?.resolution)&&raw.scenario.resolution.length===2?raw.scenario.resolution:[2560,1440],includeIntro:true});
     converted.situations=Array.isArray(raw.scenario?.situations)?raw.scenario.situations:[];
     converted.orders=raw.scenario.commands.filter((c:any)=>Array.isArray(c.from)&&Array.isArray(c.to)&&hasBattleOrderFaction(c)).map((c:any,i:number)=>({id:c.id||`ord-${i+1}`,time:Number(c.start||0),kind:c.kind==='defend'?'defend':'attack',actor:c.actor,side:c.side,from:c.from,to:c.to,duration:c.duration,sectorMetres:c.sectorMetres,pressureGroundMetresPerSecond:c.pressureGroundMetresPerSecond,caption:c.caption}));
     script=converted;

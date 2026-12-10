@@ -65,7 +65,11 @@ export interface LockedWorldPose {
 
 const EVENT_BADGE_RADIUS = 12;
 const EVENT_BADGE_SLOT = EVENT_BADGE_RADIUS * 2 + 12;
+const STAMP_BAKE_SCALE = 3;
+const MAX_STAMP_CACHE = 96;
 const poseMemory = new Map<string, LockedWorldPose>();
+const viewportPoseMemory = new Map<string, LockedWorldPose>();
+const captionStampCache = new Map<string, { canvas: OffscreenCanvas; cssW: number; cssH: number; halfW: number; halfH: number }>();
 const cityObstacleCache = new WeakMap<object, Rect>();
 let lastFrontlinePtsKey = '';
 let lastFrontlinePts = new Float64Array(0);
@@ -129,11 +133,15 @@ function collectFrontlineZeroPoints(ctx?: FrontlineSurfaceContext | null): Float
 if (typeof document !== 'undefined' && document.fonts) {
   document.fonts.addEventListener('loadingdone', () => {
     poseMemory.clear();
+    viewportPoseMemory.clear();
+    captionStampCache.clear();
   });
 }
 
 export function clearEventPoseCache() {
   poseMemory.clear();
+  viewportPoseMemory.clear();
+  captionStampCache.clear();
 }
 
 export function captureEventPoses(): [string, LockedWorldPose][] {
@@ -1015,8 +1023,96 @@ export function keepEventCaptionInView(
 ) {
   const {wx,wy,boxOffsetX,boxOffsetY,boxW,boxH,worldMeterPerDesignPx} = pose;
   const {fontSize} = measureEventBoxSpan(pose.text,pose.sizeScale,0,0,pose.boxStyle,pose.subtext);
-  if (!captionViewportPenalty(viewport,wx,wy,boxOffsetX,boxOffsetY,boxW,boxH,worldMeterPerDesignPx,fontSize,pose.sizeScale)) return pose;
-  return solveEventWorldPose(caption,{...layout,viewport}) ?? pose;
+  const basePen = captionViewportPenalty(viewport,wx,wy,boxOffsetX,boxOffsetY,boxW,boxH,worldMeterPerDesignPx,fontSize,pose.sizeScale);
+  if (!basePen) {
+    viewportPoseMemory.delete(caption.id);
+    return pose;
+  }
+  const prev = viewportPoseMemory.get(caption.id);
+  if (prev) {
+    const prevPen = captionViewportPenalty(viewport,prev.wx,prev.wy,prev.boxOffsetX,prev.boxOffsetY,prev.boxW,prev.boxH,prev.worldMeterPerDesignPx,fontSize,prev.sizeScale);
+    if (prevPen <= 800 || prevPen <= basePen - 800) return prev;
+  }
+  const next = solveEventWorldPose(caption,{...layout,viewport}) ?? pose;
+  if (viewportPoseMemory.size >= 128) viewportPoseMemory.delete(viewportPoseMemory.keys().next().value!);
+  viewportPoseMemory.set(caption.id, next);
+  return next;
+}
+
+function getOrBakeCaptionBoxStamp(
+  text: string,
+  sizeScale: number,
+  boxStyle: ReturnType<typeof normalizeEventBoxStyle>,
+  side: -1 | 0 | 1,
+  accent: string,
+  subtext?: string
+) {
+  const sQuant = Math.round(clamp(sizeScale, 0.78, 2) * 20) / 20;
+  const key = `${boxStyle}|${text}|${subtext ?? ''}|${side}|${sQuant}|${accent}`;
+  const cached = captionStampCache.get(key);
+  if (cached) {
+    captionStampCache.delete(key);
+    captionStampCache.set(key, cached);
+    return cached;
+  }
+  const metrics = measureEventBoxSpan(text, sQuant, 0, 0, boxStyle, subtext);
+  const pad = Math.ceil(16 * metrics.sizeScale);
+  const halfW = Math.ceil(metrics.boxW * 0.5 + pad);
+  const halfH = Math.ceil(metrics.boxH * 0.5 + pad);
+  const cssW = halfW * 2;
+  const cssH = halfH * 2;
+  const canvas = new OffscreenCanvas(Math.max(4, cssW * STAMP_BAKE_SCALE), Math.max(4, cssH * STAMP_BAKE_SCALE));
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  g.save();
+  g.scale(STAMP_BAKE_SCALE, STAMP_BAKE_SCALE);
+  g.translate(halfW, halfH);
+  drawStyledEventBoxCanvas(g, metrics, side, 1, accent, false);
+  g.restore();
+  const entry = { canvas, cssW, cssH, halfW, halfH };
+  if (captionStampCache.size >= MAX_STAMP_CACHE) {
+    captionStampCache.delete(captionStampCache.keys().next().value!);
+  }
+  captionStampCache.set(key, entry);
+  return entry;
+}
+
+function drawCaptionLeader(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  ax: number,
+  ay: number,
+  style: ReturnType<typeof normalizeEventBoxStyle>,
+  side: -1 | 0 | 1,
+  sc: number,
+  accent: string
+) {
+  if (Math.hypot(ax, ay) <= 2 * sc || typeof ctx.moveTo !== 'function' || typeof ctx.lineTo !== 'function') return;
+  const isRed = side < 0;
+  const isBlue = side > 0;
+  const factionHex = accent ?? (isRed ? '#a3242b' : isBlue ? '#1c4c8f' : '#8c6b32');
+  const factionBright = isRed ? '#e05246' : isBlue ? '#4b92ea' : '#cfa858';
+  const [haloColor, haloW, lineColor, lineW] = style === 1
+    ? ['rgba(8, 10, 14, 0.72)', 3.2 * sc, 'rgba(218, 186, 118, 0.92)', 1.35 * sc]
+    : style === 2
+      ? ['rgba(10, 14, 13, 0.54)', 3.4 * sc, 'rgba(218, 182, 108, 0.94)', 1.4 * sc]
+      : style === 3
+        ? ['rgba(246, 240, 226, 0.85)', 3.2 * sc, factionHex, 1.55 * sc]
+        : ['rgba(8, 12, 16, 0.64)', 2.9 * sc, factionBright, 1.35 * sc];
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(ax, ay);
+  ctx.strokeStyle = haloColor;
+  ctx.lineWidth = haloW;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(ax, ay);
+  ctx.strokeStyle = lineColor;
+  ctx.lineWidth = lineW;
+  ctx.stroke();
+  ctx.restore();
 }
 
 export function drawEventCaption(
@@ -1043,15 +1139,39 @@ export function drawEventCaption(
   if (fontPx <= 1.8) return;
   if (!center.visible) return;
   const ox = (center.x - anchor.x) / ds, oy = (center.y - anchor.y) / ds;
-  const positioned = measureEventBoxSpan(text, sizeScale, ox + EVENT_BADGE_SLOT * 0.5, oy, boxStyle, subtext);
+  const boxCenterX = ox + EVENT_BADGE_SLOT * 0.5;
+  const positioned = measureEventBoxSpan(text, sizeScale, boxCenterX, oy, boxStyle, subtext);
   ctx.save();
   ctx.globalAlpha = alpha * clamp01((fontPx - 1.8) / 3.2);
   ctx.translate(anchor.x, anchor.y);
-  drawStyledEventBoxCanvas(ctx, positioned, side, ds, accent, false);
+  const stamp = typeof OffscreenCanvas !== 'undefined' && typeof ctx.drawImage === 'function'
+    ? getOrBakeCaptionBoxStamp(text, sizeScale, boxStyle, side, accent, subtext)
+    : null;
+  if (stamp) {
+    const sc = ds * positioned.sizeScale;
+    drawCaptionLeader(ctx, positioned.anchorX * ds, positioned.anchorY * ds, boxStyle, side, sc, accent);
+    const prevSmooth = ctx.imageSmoothingEnabled;
+    const prevQual = ctx.imageSmoothingQuality;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(
+      stamp.canvas,
+      (boxCenterX - stamp.halfW) * ds,
+      (oy - stamp.halfH) * ds,
+      stamp.cssW * ds,
+      stamp.cssH * ds
+    );
+    ctx.imageSmoothingEnabled = prevSmooth;
+    ctx.imageSmoothingQuality = prevQual;
+  } else {
+    drawStyledEventBoxCanvas(ctx, positioned, side, ds, accent, false);
+  }
   const badgeX = (ox - boxW * 0.5 + EVENT_BADGE_RADIUS) * ds, badgeY = oy * ds;
   ctx.beginPath();
   ctx.arc(badgeX, badgeY, (EVENT_BADGE_RADIUS + 3) * ds, 0, Math.PI * 2);
   ctx.clip();
-  drawBadge(badgeX, badgeY, EVENT_BADGE_RADIUS * ds);
+  ctx.translate(badgeX, badgeY);
+  ctx.scale(ds, ds);
+  drawBadge(0, 0, EVENT_BADGE_RADIUS);
   ctx.restore();
 }

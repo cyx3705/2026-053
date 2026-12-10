@@ -316,6 +316,7 @@ test('summarizeTelemetry returns distance-tiered cities (near includes minor, fa
   camera:{x:400000,y:250000,scale:1500,width:1280,height:720},
   anchors:[{id:'R0',side:'red',role:'concave',world:[100,100],norm:[100,100]}],
   cities:[
+   {name:'TooCloseTown',zhName:'过近小镇',minor:true,owner:'Turkey',inView:true,norm:[420,400],world:[120000,200000],frontDistanceKm:3,tooCloseToFront:true},
    {name:'NearTown',zhName:'近战小镇',minor:true,owner:'Turkey',inView:true,norm:[400,400],world:[100000,200000],frontDistanceKm:18},
    {name:'NearMajor',zhName:'近战大城',owner:'Greece',inView:true,norm:[350,400],world:[150000,200000],frontDistanceKm:22,pop:180000},
    {name:'FarSmall',zhName:'远方小村',minor:true,owner:'Turkey',inView:true,norm:[800,400],world:[600000,200000],frontDistanceKm:260,pop:5000},
@@ -340,6 +341,8 @@ test('summarizeTelemetry returns distance-tiered cities (near includes minor, fa
  assert.ok(names.includes('NearMajor'),'near major city must appear');
  assert.ok(names.includes('Ankara'),'far capital city must appear');
  assert.equal(names.includes('FarSmall'),false,'far minor city must be excluded');
+ assert.equal(names.includes('TooCloseTown'),false,'too-close city below 2% threshold must be excluded');
+ assert.equal(roundFrontCities(tel).blue.some(c=>c.city==='TooCloseTown'),false,'roundFrontCities must exclude too-close city');
  assert.equal(summary.cities.find(c=>c.city==='NearTown').km,18);
  assert.equal(summary.cities.find(c=>c.city==='NearTown').tier,'minor');
  assert.equal(summary.cities.find(c=>c.city==='Ankara').tier,'capital');

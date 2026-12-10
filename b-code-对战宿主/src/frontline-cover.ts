@@ -10,7 +10,7 @@ export function frontlineCoverTimes(script: BattleScript | null, window: CoverWi
   if (script?.meta.scenario === 'showcase') return [];
   const start = window.start ?? 0;
   const end = Math.min(start + (window.duration ?? Infinity), script?.meta.duration ?? 300, script?.settlement?.time ?? Infinity);
-  const fps = window.fps ?? script?.meta.fps ?? 30;
+  const fps = window.fps ?? script?.meta.fps ?? 60;
   if (!(end > start)) return [];
   const intervals: [number, number][] = [];
   if (!script) {
