@@ -96,7 +96,7 @@ await writeFile(resolve(webOut, 'render-bundles.json'), JSON.stringify(renderBun
 const browserEntries = Object.fromEntries([
   ...['coastline-worker', 'water-worker', 'region-worker', 'line-render-worker', 'field-worker', 'country-pack-worker', 'terrain-upscaler']
     .map(n => [n, resolve(coreMapSrc, n + '.ts')]),
-  ...['combat-countries-worker', 'frontline-page', 'frontline-worker', 'frontline-export-worker', 'frontline-model']
+  ...['combat-countries-worker', 'frontline-worker', 'frontline-export-worker']
     .map(n => [n, resolve(battleViewer, n + '.ts')]),
   ['record-worker', resolve(host, 'viewer/record-worker.ts')],
 ]);

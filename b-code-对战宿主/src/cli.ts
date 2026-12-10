@@ -2,20 +2,18 @@ import type {TaskInfo} from '../contracts/index.js';
 import {spawn} from 'node:child_process';
 import {hostHeapArgument} from './export-memory.js';
 import {existsSync} from 'node:fs';
-import {mkdir,open,readFile,writeFile} from 'node:fs/promises';
+import {mkdir,open,readFile} from 'node:fs/promises';
 import {basename,dirname,resolve} from 'node:path';
 import {ROOT,HOST,RUNTIME,LAUNCHER,EXPORTS} from './paths.js';
 import {getBilibiliStatus,listExportFolders,logoutBilibili,publishBilibiliVideo,startBilibiliLogin} from './bilibili.js';
 import {readScriptInput} from './script-input.js';
-import {inheritsViewerDynamics,readBattleScriptFile,readScriptAssets} from './script-assets.js';
+import {readBattleScriptFile} from './script-assets.js';
+import {replayTerritories} from '../../b-code-对战视频/contracts/territory-replay.js';
+import {directorAtlas} from '../../b-code-对战视频/host/director-territories.js';
 import {anchorVideoInput} from './video-modes.js';
 import {validateBattleScript} from '../../b-code-对战视频/contracts/script-validation.js';
-import {replayTerritories} from '../../b-code-对战视频/contracts/territory-replay.js';
-import {parseBattleScript} from '../../b-code-对战视频/contracts/battle-script.js';
-import {directorAtlas} from '../../b-code-对战视频/host/director-territories.js';
-import {hasLegacyTerritories,migrateTerritories} from '../../b-code-对战视频/host/territory-migration.js';
 const action=process.argv[2]||'start',args=process.argv.slice(3),value=(key:string,fallback:string)=>{const i=args.indexOf(key);return i<0?fallback:args[i+1];},hasFlag=(key:string)=>args.includes(key),port=Number(value('--port','8053')),url='http://127.0.0.1:'+port;
-async function health(){try{const r=await fetch(url+'/health',{signal:AbortSignal.timeout(1500)});return await r.json() as {engine:string;root:string;instance:string;mode:string};}catch{return null;}}
+async function health(){try{const r=await fetch(url+'/health',{signal:AbortSignal.timeout(1500)});return await r.json() as {engine:string;root:string;instance:string};}catch{return null;}}
 function callerPath(input:string){
  if(!input||input.startsWith('--'))throw Error('Missing input path');
  const paths=[resolve(process.env.INIT_CWD||process.cwd(),input),resolve(input),resolve(ROOT,input)];
@@ -45,39 +43,20 @@ if(action==='validate:script'){
  if(!result.ok)process.exitCode=1;
 }
 else if(action==='status'){console.log(JSON.stringify(h??{running:false},null,2));}
-else if(action==='prepare:territory'||action==='migrate:territory'){
+else if(action==='prepare:territory'){
  if(!h||h.engine!=='Nomos Battle Host'||h.root!==ROOT)throw Error('Start the project host first');
  const path=callerPath(value('--script',''));
- if(action==='prepare:territory'){
-  const script=await readBattleScriptFile(path,{requireAssets:true});
-  if(hasLegacyTerritories(script)){
-   const {codeFor,load}=await directorAtlas(url);
-   await replayTerritories(script.transitions??[],script.settlement,codeFor,load);
-  }
-  console.log('剧本所需行政底图已就绪');
- }else{
-  const output=value('--output','');
-  if(!output||output.startsWith('--')||!/\.json$/i.test(output))throw Error('Expected --output <new-file.nomos.json>');
-  const target=resolve(process.env.INIT_CWD||process.cwd(),output);
-  if(existsSync(target))throw Error('目标文件已存在：'+target);
-  const [source,assets]=await Promise.all([readFile(path,'utf8'),readScriptAssets(path)]);
-  const input=parseBattleScript(source,{assets,requireAssets:true});
-  if(!hasLegacyTerritories(input))throw Error('剧本中没有 adm-v1 仲裁记录');
-  if(inheritsViewerDynamics(source,Boolean(assets)))input.meta.inheritViewerDynamics=true;
+ const script=await readBattleScriptFile(path,{requireAssets:true});
+ if(script.settlement?.topology||script.transitions?.some(t=>t.settlement?.topology)){
   const {codeFor,load}=await directorAtlas(url);
-  const migrated=await migrateTerritories(input,codeFor,load);
-  const json=JSON.stringify(migrated.script);
-  parseBattleScript(json,{requireAssets:true});
-  await mkdir(dirname(target),{recursive:true});
-  await writeFile(target,json,{encoding:'utf8',flag:'wx'});
-  console.log(JSON.stringify({output:target,settlements:migrated.settlements,claims:migrated.claims}));
+  await replayTerritories(script.transitions??[],script.settlement,codeFor,load);
  }
+ console.log('剧本所需行政底图已就绪');
 }
- else if(action==='start'){
- const mode=hasFlag('--frontline-only')?'frontline':'full';
- if(h){if(h.engine!=='Nomos Battle Host'||h.root!==ROOT)throw Error('Port belongs to another service');if(h.mode!==mode)throw Error('Mode mismatch; stop this instance first');console.log(url);}
+else if(action==='start'){
+ if(h){if(h.engine!=='Nomos Battle Host'||h.root!==ROOT)throw Error('Port belongs to another service');console.log(url);}
  else{await mkdir(RUNTIME,{recursive:true});const log=await open(resolve(RUNTIME,'host.log'),'a'),error=await open(resolve(RUNTIME,'host-error.log'),'a');
- const p=spawn(LAUNCHER,[process.execPath,hostHeapArgument(),resolve(HOST,'dist/server.js')],{cwd:ROOT,detached:true,windowsHide:true,stdio:['ignore',log.fd,error.fd],env:{...process.env,NOMOS_PORT:String(port),NOMOS_FRONTLINE:mode==='frontline'?'1':'0'}});p.on('error',e=>{console.error(e);process.exitCode=1;});p.unref();await log.close();await error.close();
+ const p=spawn(LAUNCHER,[process.execPath,hostHeapArgument(),resolve(HOST,'dist/server.js')],{cwd:ROOT,detached:true,windowsHide:true,stdio:['ignore',log.fd,error.fd],env:{...process.env,NOMOS_PORT:String(port)}});p.on('error',e=>{console.error(e);process.exitCode=1;});p.unref();await log.close();await error.close();
  let ready=false;for(let i=0;i<60;i++){await new Promise(r=>setTimeout(r,100));const current=await health();if(current?.engine==='Nomos Battle Host'&&current.root===ROOT){ready=true;break;}}if(!ready)throw Error('Host did not become ready; inspect runtime logs');console.log(url);
  }
 }else if(action==='stop'){
@@ -112,6 +91,7 @@ else if(action==='prepare:territory'||action==='migrate:territory'){
   const input=anchorVideoInput(config,dirname(configFile));
   delete config.project;delete config.script;Object.assign(config,input);
  }
+ if(config.project===undefined&&config.script===undefined)throw Error('请用 --script、--project 或 --config 提供剧本');
  const response=await fetch(url+'/tasks/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)});const task=await response.json() as {id:string};if(!response.ok)throw Error(JSON.stringify(task));console.log('Task '+task.id);
  let readFailures=0;
  for(;;){
@@ -162,4 +142,4 @@ else if(action==='prepare:territory'||action==='migrate:territory'){
    console.log(JSON.stringify(res,null,2));
   }
  }else throw Error('Use bilibili login, status, logout, list or publish');
-}else throw Error('Use start, stop, status, export, compile, prepare:territory, migrate:territory, validate:script or bilibili');
+}else throw Error('Use start, stop, status, export, compile, prepare:territory, validate:script or bilibili');

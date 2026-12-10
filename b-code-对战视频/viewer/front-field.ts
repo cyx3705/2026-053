@@ -2,7 +2,7 @@ import {apiFetch} from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js'
 import {isTrafficRevision} from '../../../2026-052-NomosCore/b-code-底座服务/contracts/traffic-field.js';
 export interface EuropeFrontField{width:number;height:number;bounds:number[];values:Float32Array}
 export async function currentTrafficRevision(fetcher=apiFetch):Promise<string|undefined>{
- const response=await fetcher('/transport/latest.json');
+ const response=await fetcher('/_engine/transport/latest.json');
  if(response.status===404)return;
  if(!response.ok)throw Error('读取交通场版本失败');
  const {revision}=await response.json();

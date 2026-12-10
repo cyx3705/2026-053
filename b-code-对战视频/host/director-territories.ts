@@ -33,7 +33,7 @@ export function restoreKnownStatusQuo(script:BattleScript){
 export class DirectorTerritories{
  private readonly path:string;
  private lastKey='';
- private legacyHashes=new WeakMap<Settlement,string>();
+ private geometryHashes=new WeakMap<Settlement,string>();
  constructor(dir:string){this.path=join(dir,'current.territories.v1.gz');}
 
  private entries(script:BattleScript){
@@ -45,9 +45,9 @@ export class DirectorTerritories{
     prefix=hash(prefix+stable([context,semanticSettlement(s)]));
     rows.push({s,key:prefix});
    }else{
-    // Hash the actual geometry, including legacy inline files without an asset ID.
-    let digest=this.legacyHashes.get(s);
-    if(!digest){digest=hash(JSON.stringify(geometry(s)));this.legacyHashes.set(s,digest);}
+    // Hash the actual geometry,.
+    let digest=this.geometryHashes.get(s);
+    if(!digest){digest=hash(JSON.stringify(geometry(s)));this.geometryHashes.set(s,digest);}
     prefix=hash(prefix+stable([context,s.pair,s.annex,s.claims.length,digest]));
    }
   };
@@ -109,7 +109,7 @@ export class DirectorTerritories{
 }
 
 export async function directorAtlas(url:string){
- const response=await fetch(url+'/combat-country-codes');
+ const response=await fetch(url+'/_engine/regions/codes');
  if(!response.ok)throw Error('无法读取行政底图目录 '+response.status);
  const countries=await response.json() as {countryCodes:Record<string,string>};
  const load:LoadTopology=async spec=>{

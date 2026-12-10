@@ -351,7 +351,6 @@ export async function prepareSceneEpochPlans(countriesData:any,cities:any[],scen
     fieldStrength:model.dynamics?.fieldStrength??1,
     temperatureMin:model.dynamics?.temperatureMin,surgeKm:model.dynamics?.surgeKm,
     temperature:model.dynamics?.temperatureStrength??1,
-    includeDefaultCampaign:false,
     annexedCountries:annexedSet,
     ...(scene.peacetime?{bounds:scene.bounds}:{})
    },
@@ -534,7 +533,6 @@ export async function buildSceneFromBattleScript(script:BattleScript,fetcher=api
    historicalYear:histYears.cityYear??histYears.regionYear,
    fieldStrength:script.initialDynamics.fieldStrength,
    temperature:script.initialDynamics.temperature,temperatureMin:script.initialDynamics.temperatureMin,surgeKm:script.initialDynamics.surgeKm,
-   includeDefaultCampaign:false,
    skipField:opts?.skipInitialField
   },undefined,fetcher);
   built.scene.factions={red:redFootprints.map((c:any)=>c.id),blue:blueFootprints.map((c:any)=>c.id)};
@@ -545,36 +543,7 @@ export async function buildSceneFromBattleScript(script:BattleScript,fetcher=api
   built.scene.scenario.scriptOrders=(script.orders||[]).map(o=>({...o}));
   return built;
  }
- const [scRes,mdRes]=await Promise.all([fetcher('/frontline-scenario'),fetcher('/frontline-model')]);
- if(!scRes.ok||!mdRes.ok)throw Error('默认战线场景不可用 (/frontline-scenario)');
- const scene=await scRes.json() as Scene;
- const model=await mdRes.json() as GridModel;
- model.thermalDamping=2;
- await prepareBattlePocketGeography(model,fetcher,{countriesData:staticAssets?.countries,participants:scene.participants,historicalYear:histYears.cityYear??histYears.regionYear});
- if(m.scenario==='austria-hungary-blank'||(script.orders.length>0&&m.scenario!=='austria-hungary')){
-  model.drives=[];
-  scene.scenario.commands=[];
-  scene.scenario.events=[];
- }
- model.dynamics={
-  ...model.dynamics,
-  seed:m.seed,
-  fieldStrength:script.initialDynamics.fieldStrength,
-  temperatureMin:script.initialDynamics.temperatureMin,surgeKm:script.initialDynamics.surgeKm,
-  temperatureStrength:script.initialDynamics.temperature
- };
- scene.factions=factions;
- scene.transitions=(script.transitions??[]).map(tr=>({...tr}));
- scene.chronicles=(script.chronicles??[]).map(e=>({...e}));
- scene.settlement=script.settlement;
- scene.title=m.title||scene.title;
- scene.scenario.duration=m.duration;
- scene.scenario.fps=m.fps;
- scene.scenario.resolution=m.resolution;
- scene.scenario.situations=script.situations.map(s=>({...s}));
- scene.scenario.scriptOrders=(script.orders||[]).map(o=>({...o}));
- scene.controlStyle=scene.controlStyle||{colors:[[0,0,0],...COMBAT_SIDE_TIERS[0],...COMBAT_SIDE_TIERS[1]],opacity:.82};
- return{scene,model};
+ throw Error('剧本须指定参战双方或现行场景');
 }
 
 type XY={x:number;y:number};

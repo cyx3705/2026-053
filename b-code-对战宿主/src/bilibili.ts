@@ -516,13 +516,11 @@ export async function generateExportCover(
  };
  if(opts.mode==='first-frame')return firstFrame();
 
- let report:{modeId?:string;payloadFile?:string|null;format?:CoverWindow&{view?:ViewSettings}}|undefined;
- if(folderDir&&!opts.scriptSource){
-  try{report=JSON.parse(await readFile(join(folderDir,'render-report.json'),'utf8'));}catch{/* Legacy folders may have no format report. */}
- }
- const battle=script||report?.modeId==='battle'&&report.payloadFile===null;
- const times=battle&&(!opts.mode||opts.mode==='auto')?frontlineCoverTimes(script,report?.format??{}):[];
- if(!times.length&&!script)return firstFrame();
+ if(!script)return firstFrame();
+ const report:undefined|{format:CoverWindow&{view?:ViewSettings}}=folderDir&&!opts.scriptSource
+  ?JSON.parse(await readFile(join(folderDir,'render-report.json'),'utf8')):undefined;
+ const times=frontlineCoverTimes(script,report?.format??{});
+ if(!times.length)return firstFrame();
 
  await mkdir(dirname(outPath),{recursive:true});
  const host=renderPage?undefined:await ensureHostHandle(opts.hostUrl);
@@ -541,7 +539,7 @@ export async function generateExportCover(
   const f=clockAtCover&&(clockAtCover.activeFactions.red.length||clockAtCover.activeFactions.blue.length)?clockAtCover.activeFactions:script?.meta.factions;
   const splitName=(id:string)=>clockAtCover?.splitEntities?.[id]?.name||COUNTRY_ZH_NAMES[id]||id;
   const fmtList=(ids:string[])=>ids.length>1?`${splitName(ids[0])} 等${ids.length}国`:(splitName(ids[0])||'');
-  const rawNames=(script?.meta.names?.length?script.meta.names:undefined)||script?.meta.pair||(script?[script.meta.view?.highlightCountry||'China','Blue']:['Austria','Hungary']);
+  const rawNames=(script.meta.names?.length?script.meta.names:undefined)||script.meta.pair||[script.meta.view?.highlightCountry||'China','Blue'];
   const names:[string,string]=f?[fmtList(f.red),fmtList(f.blue)]:[
    splitName(rawNames[0]),
    splitName(rawNames[1])
@@ -554,7 +552,7 @@ export async function generateExportCover(
   const frame:FrameConfig={
    projection:'globe',globeLighting:'studio',globeAtmosphere:true,
    ...mergedView,
-   width:1920,height:1080,introHud:false,showArrows:false,
+   width:1920,height:1080,introHud:false,
     hideCornerHud:true,hideSituationHud:true,hideEventBar:true,
    layers:{borders:true,waterOverlay:true,heightOverlay:true,landscapeOverlay:true,...(mergedView.layers||{}),cities:false}
   };
@@ -580,7 +578,6 @@ export async function generateExportCover(
     console.warn('战线封面回退：',error instanceof Error?error.message:String(error));
    }
   }
-  // 无可用战线帧时统一回退首帧，旧版展示封面渲染已移除。
   return firstFrame();
  }finally{
   await browser?.close().catch(()=>{});

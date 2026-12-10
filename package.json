@@ -26,7 +26,6 @@
     "compile": "node b-code-对战宿主/dist/cli.js compile",
     "validate:script": "node b-code-对战宿主/dist/cli.js validate:script",
     "prepare:territory": "node b-code-对战宿主/dist/cli.js prepare:territory",
-    "migrate:territory": "node b-code-对战宿主/dist/cli.js migrate:territory",
     "bilibili": "node b-code-对战宿主/dist/cli.js bilibili",
     "mcp": "node b-code-对战宿主/dist/mcp.js",
     "module:dev": "node b-code-对战宿主/dev-cli.mjs",

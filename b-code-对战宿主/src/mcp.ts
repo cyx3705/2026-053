@@ -19,7 +19,7 @@ async function connect(){
   await starting;
   health=await fetchHostHealth(url.origin);
  }
- if(health?.root!==ROOT||health.engine!=='Nomos Battle Host'||health.mode!=='full')throw Error('Nomos workspace host mismatch');
+ if(health?.root!==ROOT||health.engine!=='Nomos Battle Host')throw Error('Nomos workspace host mismatch');
 }
 
 function send(msg:unknown){

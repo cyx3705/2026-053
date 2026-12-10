@@ -1,5 +1,5 @@
 import type {Camera,Point} from '../contracts/battle-types.js';
-import {DEG,EARTH_R,GlobeCamera,clamp,lonLatToMercator,wrapLon} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
+import {EARTH_R,GlobeCamera,clamp,wrapLon} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
 import {eventDuration,isOnMapChronicleEvent,type BattleChronicleEvent} from '../contracts/battle-script.js';
 import {fitDeclarationOutlines,type DeclarationOutline,type DeclarationViewport} from './declaration-camera.js';
 
@@ -256,18 +256,4 @@ export class LiveEventCamera{
  }
 
  reset(){this.active=[];this.markerWindows.clear();this.lastTime=-Infinity;}
-}
-
-export function createEventCameraDemo(){
- const city=(lon:number,lat:number):Point=>{
-  const {x,y}=lonLatToMercator(lon*DEG,lat*DEG);
-  return [x,y];
- };
- return {
-  start:city(4.35,50.85),duration:19.5,
-  events:[
-   {id:'event-camera-brussels',time:4.6,kind:'custom',marker:'mobilize',title:'布鲁塞尔 · 动员',point:city(4.35,50.85)},
-   {id:'event-camera-milan',time:12.3,kind:'custom',marker:'surrender',title:'米兰 · 投降',point:city(9.19,45.46)}
-  ] satisfies BattleChronicleEvent[]
- };
 }

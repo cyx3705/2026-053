@@ -15,17 +15,13 @@ interface BattleHttpOptions {
  live:LiveSession;
  body(req:IncomingMessage,limit:number):Promise<any>;
  json(res:ServerResponse,status:number,value:unknown):void;
- file(res:ServerResponse,path:string):void;
 }
 
-const legacyImages=new Map(['mobility','terrain','river','divide','city','evidence']
- .map(kind=>['/frontline-'+kind+'.png',kind+'.png']));
-const obsoleteViews=new Set(['trajectory','control','state','field','frame','evidence-field'].map(name=>'/frontline-'+name));
-const getPaths=new Set(['/frontline-solver.js','/live','/live.html','/live/state','/live/map',
- '/live/geometry','/live/events',...legacyImages.keys(),...obsoleteViews]);
+const getPaths=new Set(['/frontline-solver.js','/live/state','/live/map',
+ '/live/geometry','/live/events']);
 const postPaths=new Set(['/live/edit','/arbitration','/political-event','/territory-atlas']);
 
-export function createBattleHttp({url,port,live,body,json,file}:BattleHttpOptions){
+export function createBattleHttp({url,port,live,body,json}:BattleHttpOptions){
  const frontSolver=solverMode();
  const sessions=new Map<string,CudaSession>();
  const atlasMemory=new Map<string,Promise<TerritoryTopology>>();
@@ -87,8 +83,7 @@ export function createBattleHttp({url,port,live,body,json,file}:BattleHttpOption
    if(path==='/live/state'){json(res,200,live.state);return;}
    if(path==='/live/map'){
     const history=u.searchParams.get('history'),session=u.searchParams.get('session');
-    if(u.searchParams.get('format')==='object')live.sendMap(res,history,session);
-    else json(res,200,live.mapFor(history,session));
+    live.sendMap(res,history,session);
     return;
    }
    if(path==='/live/geometry'){
@@ -100,9 +95,6 @@ export function createBattleHttp({url,port,live,body,json,file}:BattleHttpOption
     if(req.headers.origin&&req.headers.origin!==url||!req.headers['content-type']?.startsWith('application/json')){json(res,403,{error:'Same-origin JSON required'});return;}
     try{json(res,200,await live.edit(await body(req,65536)));}catch(e){json(res,409,{error:(e as Error).message});}
     return;
-   }
-   if(path==='/live'||path==='/live.html'){
-    res.writeHead(302,{Location:'/?live='+encodeURIComponent(u.searchParams.get('session')||'')});res.end();return;
    }
    if(path==='/arbitration'||path==='/political-event'){
     if(req.headers.origin&&req.headers.origin!==url)throw Error('Origin mismatch');
@@ -123,9 +115,6 @@ export function createBattleHttp({url,port,live,body,json,file}:BattleHttpOption
     res.writeHead(200,{'Content-Type':'application/json'});res.end(bytes);return;
    }
 
-   const image=legacyImages.get(path);
-   if(image){file(res,join(DATA,'Frontline/generated',image));return;}
-   if(obsoleteViews.has(path))json(res,410,{error:'Simulation and history live in the playback worker'});
   }
  };
 }

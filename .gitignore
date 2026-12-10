@@ -44,6 +44,8 @@ Thumbs.db
 /z-BGM/**/*.tmp
 
 # Local video exports & heavy binaries
+/z-剧本与视频导出/**/compiled-script.json
+/z-剧本与视频导出/**/compiled-script.nomos
 /z-剧本与视频导出/**/*.mp4
 /z-剧本与视频导出/**/cover.jpg
 /z-剧本与视频导出/**/cover-4x3.jpg

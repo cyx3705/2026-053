@@ -122,7 +122,7 @@ def administrative_masks(origin, layer):
     """Project and fit the fixed administrative source once per worker."""
     code, level = layer.split('-')
     try:
-        features = fetch_json(origin, f'/region-polygons/{code}/{level}')['features']
+        features = fetch_json(origin, f'/_engine/regions/polygons/{code}/{level}')['features']
     except HTTPError as err:
         if err.code != 404:
             raise

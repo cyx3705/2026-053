@@ -402,35 +402,6 @@ function rasterCoalition(parts:number[][][][][],bounds:Bounds,w:number,h:number)
  return rasterRows(rows,bounds,w,h);
 }
 
-function buildAustriaCzechiaCampaign(metric:number){
- const thrust=(id:string,kind:'attack'|'defend',actor:'Austria'|'Czechia',from:[number,number],to:[number,number],start:number,duration:number,sectorWorld:number,pressureWorld:number,caption:string,rampSeconds=1)=>{
-  const dx=to[0]-from[0],dy=to[1]-from[1],distWorld=Math.hypot(dx,dy);
-  const headingDegrees=Math.atan2(dy,dx)*180/Math.PI;
-  const drive:Drive={kind,actor,x:from[0],y:from[1],headingDegrees,start,duration,rampSeconds,lengthMetres:distWorld/metric,sectorMetres:sectorWorld/metric,pressureGroundMetresPerSecond:pressureWorld/metric};
-  return{drive,command:{...drive,id,caption,from,to}};
- };
- const specs=[
-  thrust('01-cz-morava-probe','attack','Czechia',[1765000,6268000],[1795000,6192000],1,13,38000,20000,'第一幕 · 捷军南压伊赫拉瓦—兹诺伊莫廊道',0.8),
-  thrust('02-at-linz-feint','attack','Austria',[1595000,6190000],[1615000,6288000],6,14,42000,24000,'第一幕 · 奥军林茨前锋北推布杰约维采南麓',0.8),
-  thrust('03-at-marchfeld-push','attack','Austria',[1838000,6188000],[1852000,6295000],19,16,54000,38000,'第二幕 · 奥军主力沿摩拉瓦河谷强渡直指布热茨拉夫',1.2),
-  thrust('04-cz-sumava-counter','attack','Czechia',[1575000,6248000],[1588000,6168000],24,15,44000,29000,'第二幕 · 捷克西翼钳形南下反压林茨北岸',1.0),
-  thrust('05-cz-dyje-defend','defend','Czechia',[1820000,6278000],[1878000,6265000],34,12,36000,24000,'第二幕 · 捷方在布尔诺南郊迪耶河网构筑反击防线',0.8),
-  thrust('06-at-danube-stabilize','defend','Austria',[1560000,6195000],[1635000,6208000],45,13,38000,26000,'第三幕 · 奥军稳固多瑙河北岸林茨突出部防线',0.8),
-  thrust('07-at-brno-breakthrough','attack','Austria',[1768000,6212000],[1846000,6312000],47,21,58000,48000,'第三幕 · 奥军中央集团穿透兹诺伊莫直插布尔诺',1.4),
-  thrust('08-cz-ostrava-flank','attack','Czechia',[1938000,6338000],[1882000,6236000],56,16,46000,32000,'第三幕 · 捷克俄斯特拉发援军南下侧击布尔诺东翼',1.1),
-  thrust('09-at-bohemia-expand','attack','Austria',[1605000,6235000],[1612000,6358000],70,16,48000,36000,'第四幕 · 奥军西线再度发力北进波希米亚高地',1.2),
-  thrust('10-cz-morava-counter','attack','Czechia',[1878000,6288000],[1822000,6195000],72,16,44000,38000,'第四幕 · 捷方沿摩拉瓦走廊反攻压缩奥军突出部',1.1)
- ];
- const events=[
-  {id:'ac-01',time:1,duration:10,text:'奥捷边界拉锯打响：捷方抢先南压兹诺伊莫，奥军林茨北指响应。'},
-  {id:'ac-02',time:18,duration:14,text:'奥军自维也纳沿摩拉瓦河谷强攻，捷克西翼同步反击林茨北岸。'},
-  {id:'ac-03',time:34,duration:11,text:'布尔诺南郊迪耶河一线筑垒相持，双方围绕河网分水岭激烈争夺。'},
-  {id:'ac-04',time:47,duration:20,text:'奥军中央集团强突布尔诺外围，捷军东翼援兵南下反侧击。'},
-  {id:'ac-05',time:70,duration:20,text:'终局双线攻防：波希米亚北进与摩拉瓦反攻重塑奥捷新防线。'}
- ];
- return{duration:90,drives:specs.map(s=>s.drive),commands:specs.map(s=>s.command),events};
-}
-
 export interface BuildCombatOptions {
  seed?:number;
  duration?:number;
@@ -441,7 +412,6 @@ export interface BuildCombatOptions {
  temperature?:number;
  temperatureMin?:number;
  surgeKm?:number;
- includeDefaultCampaign?:boolean;
  skipField?:boolean;
  trafficRevision?:string;
  landscapeModel?:0|1;
@@ -1198,11 +1168,7 @@ export async function buildCombatCoalition(
  }
  for(let i=0;i<domain.length;i++)if(!domain[i]&&nearest[i]>=0)phi[i]=phi[nearest[i]];
  const isSinglePair=redIds.length===1&&blueIds.length===1;
- const pairIds=isSinglePair?[redIds[0],blueIds[0]].sort():[];
- const isAustriaCzechia=options.includeDefaultCampaign===true&&isSinglePair&&pairIds[0]==='Austria'&&pairIds[1]==='Czechia';
- const camp=isAustriaCzechia?buildAustriaCzechiaCampaign(metric):null;
- const drives:any[]=camp?camp.drives:[];
- const duration=options.duration??(camp?camp.duration:300);
+ const duration=options.duration??300;
  const seed=options.seed??47;
  const localCities=cities.filter((c:any)=>c.x>=bounds[0]&&c.x<=bounds[2]&&c.y>=bounds[1]&&c.y<=bounds[3]);
  const trafficRevision=options.trafficRevision;
@@ -1238,7 +1204,7 @@ export async function buildCombatCoalition(
   ...(seaMask?{sea:Array.from(seaMask)}:{}),
   phi,
   evidence,
-  nearest,drives,
+  nearest,drives:[],
   dynamics:{
    seed,stableSeconds:3,temperature:1,correlationGroundMetres:10000,correlationSeconds:1.3,thermalSpeedGroundMetresPerSecond:2600,
    ...(options.fieldStrength!==undefined?{fieldStrength:options.fieldStrength}:{}),
@@ -1272,10 +1238,10 @@ export async function buildCombatCoalition(
   title:options.title||defaultTitle,
   scenario:{
    participants:pairParticipants,
-   generator:isAustriaCzechia?'austria-czechia-v2':(isSinglePair?'neighbor-front-v1':'coalition-front-v1'),
+   generator:isSinglePair?'neighbor-front-v1':'coalition-front-v1',
    seed,duration,
    fps:options.fps??30,resolution:options.resolution||[2560,1440],
-   commands:camp?camp.commands:[],events:camp?camp.events:[]
+   commands:[],events:[]
   },
   political:{
    domain:{type:'MultiPolygon',coordinates:allParts},
@@ -1790,7 +1756,6 @@ export async function rebuildCombatGridForBounds(
   temperature:dyn?.temperatureStrength??dyn?.temperature,
   temperatureMin:dyn?.temperatureMin,
   surgeKm:dyn?.surgeKm,
-  includeDefaultCampaign:false,
   skipField:opts?.skipField,
   splitEntities:opts?.splitEntities,
   annexedCountries:opts?.annexedCountries,

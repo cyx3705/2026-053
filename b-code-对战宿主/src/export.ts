@@ -18,7 +18,6 @@ import {resolve,join,relative} from 'node:path';
 import {once} from 'node:events';
 import {BATTLE_FIELD_BIN,DATA,EXPORTS,HOST,WEB,ROOT,COMPUTE,RUNTIME} from './paths.js';
 import type {ExportConfig,FrameConfig,VideoRenderAPI,RenderMusicSegment,ViewSettings} from '../contracts/index.js';
-import {economyOverlaySetting,waterOverlaySetting} from '../contracts/panel.js';
 interface RecordFile {
  identity:string;
  config:ExportConfig;
@@ -110,24 +109,14 @@ export function mergeExportView(persistedView?:ViewSettings,scriptView?:ViewSett
   if(view?.layers){
    for(const [k,v] of Object.entries(view.layers))if(k!=='arrows'&&typeof v==='boolean')mergedLayers[k]=v;
   }
-  if(view?.layer==='boundary'&&view.layers?.boundaryOverlay===undefined)mergedLayers.boundaryOverlay=true;
-  if(view?.layer==='frontfield'&&view.layers?.frontfieldOverlay===undefined)mergedLayers.frontfieldOverlay=true;
-  const water=waterOverlaySetting(view?.layer,view?.layers);
-  if(water!==undefined)mergedLayers.waterOverlay=water;
-  const economy=economyOverlaySetting(view?.layer,view?.layers);
-  if(economy!==undefined)mergedLayers.economyOverlay=economy;
  }
  const baseView:ViewSettings={
   ...definedOnly(scriptView as Record<string,unknown>|undefined),
   ...definedOnly(persistedView as Record<string,unknown>|undefined),
   ...definedOnly(configView as Record<string,unknown>|undefined),
-  showArrows:false,
   displayQuality:configView?.displayQuality??scriptView?.displayQuality??2,
   ...(Object.keys(mergedLayers).length?{layers:mergedLayers}:{})
  };
- if(baseView.layer==='economy'||baseView.layer==='boundary'||baseView.layer==='frontfield'||baseView.layer==='coast'){
-  baseView.layer='background';
- }
  return baseView;
 }
 

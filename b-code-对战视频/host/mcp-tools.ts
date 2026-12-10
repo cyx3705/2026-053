@@ -169,7 +169,7 @@ function previewWidth(value:unknown){
  if(typeof value!=='number'||!Number.isInteger(value)||value<0||value>4096)throw Error('previewWidth 须为 0..4096 的整数');
  return value;
 }
-type BattleCommand=Exclude<(typeof battleDiplomacyTools|typeof battleDirectingTools)[number]['name'],'nomos_validate_script'>|'nomos_arbitrate';
+type BattleCommand=Exclude<(typeof battleDiplomacyTools|typeof battleDirectingTools)[number]['name'],'nomos_validate_script'>;
 export const battleToolHandlers:Record<BattleCommand,(args:any,context:BattleToolContext)=>Promise<{content:any[]}>>={
  async nomos_settlement_status(args,{director}){
   const snapshot=director.getSettlementStatus();
@@ -217,16 +217,6 @@ export const battleToolHandlers:Record<BattleCommand,(args:any,context:BattleToo
   const compact={...rest,claimsCount:claims?.length??0,claims};
   const img=imageBlock(imageBase64,args?.includeImage!==false);
   return{content:[{type:'text',text:JSON.stringify(compact)},...(img?[img]:[])]};
- },
- async nomos_arbitrate(args,{director,hostUrl}){
-  let s;
-  if(args.session&&args.session!==director.activeArbitration){
-   const url=await hostUrl();
-   const r=await fetch(url+'/arbitration',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)});
-   s=await r.json();if(!r.ok)throw Error(s.error);
-  }else s=await director.arbitrate(args);
-  const compact=sanitizeArbitrationPayload(s,args);
-  return{content:[{type:'text',text:JSON.stringify({...compact,webUrl:(await hostUrl())+'/?arbitration='+encodeURIComponent(s.session)})}]};
  },
  async [battleMcpCommands.faction](args,{director}){
   const action=String(args?.action||'');
@@ -299,7 +289,7 @@ export const battleToolHandlers:Record<BattleCommand,(args:any,context:BattleToo
  },
  async nomos_start_battle(args,{director}){
   const {fieldStrength:_fs,temperature:_t,temperatureMin:_tmin,surgeKm:_sk,camera:_cam,overlay:_ov,previewWidth:_pw,includeImage:_img,events:_ev,situation:_sit,...safeArgs}=args??{};
-  const res=await director.startBattle({...safeArgs,overlay:false,includeImage:false,showArrows:false});
+  const res=await director.startBattle({...safeArgs,overlay:false,includeImage:false});
   return{
    content:[
     {type:'text',text:JSON.stringify({...battleOpening(res.telemetry,res.guidance,args?.verbose===true),...(res.music?.length?{musicCues:res.music.length}:{})})}
@@ -308,7 +298,7 @@ export const battleToolHandlers:Record<BattleCommand,(args:any,context:BattleToo
  },
  async nomos_resume_battle(args,{director}){
   const {overlay:_ov,previewWidth:_pw,includeImage:_img,...safeArgs}=args??{};
-  const res=await director.resumeBattle({...safeArgs,overlay:false,includeImage:false,showArrows:false,includeScriptCode:false});
+  const res=await director.resumeBattle({...safeArgs,overlay:false,includeImage:false,includeScriptCode:false});
   return{
    content:[
     {type:'text',text:JSON.stringify({...battleOpening(res.telemetry,res.guidance,args?.verbose===true),scriptBytes:res.scriptBytes})}
@@ -329,7 +319,7 @@ export const battleToolHandlers:Record<BattleCommand,(args:any,context:BattleToo
  },
  async [battleMcpCommands.timeline](args,{director}){
   const {overlay:_ov,previewWidth:_pw,includeImage:_img,...safeArgs}=args??{};
-  const res=await director.stepOrSeek({...safeArgs,overlay:false,includeImage:false,showArrows:false});
+  const res=await director.stepOrSeek({...safeArgs,overlay:false,includeImage:false});
   return{
    content:[
     {type:'text',text:JSON.stringify(summarizeTelemetry(res.telemetry,{compactStep:args?.verbose!==true}))}

@@ -5,7 +5,6 @@ import {packFloatMembers} from '../../b-code-对战宿主/viewer/live-map-codec.
 import {hasHistoricalProvinces,HISTORICAL_ADMIN_FIRST_YEAR} from '../../../2026-052-NomosCore/b-code-图引擎/src/historical-administration.js';
 import {regionTime} from '../../../2026-052-NomosCore/b-code-图引擎/src/region-window.js';
 import type { DirectorAdvance, FrameConfig, RenderAPI, StillStrip } from '../../b-code-对战宿主/contracts/index.js';
-import { economyOverlaySetting, waterOverlaySetting } from '../../b-code-对战宿主/contracts/panel.js';
 import type { ViewerSettings } from '../../b-code-对战宿主/contracts/panel.js';
 import {drawSettlementDraftBorders,drawSettlementSequence,drawTransitionSequence,settlementWarFade} from './settlement-sequence.js';
 import { buildWarBorderMap,settlementFrame} from './settlement-map.js';
@@ -72,7 +71,6 @@ const DEFAULT_EUROPE_BOUNDS: [number, number, number, number] = [
   -3757032.814272983, 2504688.542848654, 6261721.357121639, 12523442.714243278,
 ];
 
-const LAYER_VALUES: readonly string[] = ['background', 'height', 'landscape', 'economy', 'boundary', 'frontfield'];
 const EMPTY_ALIASES: Record<string, string> = {};
 
 export interface RecordBridgeDeps {
@@ -624,7 +622,6 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     state.width = c.width;
     state.height = c.height;
     state.displayQuality = c.displayQuality ?? state.displayQuality;
-    state.hideFrontBanner = !!c.introHud;
     if (c.projection === 'flat' || c.projection === 'globe') state.projection = gpu ? c.projection : 'flat';
     else if (!gpu) state.projection = 'flat';
     if (c.globeLighting === 'studio' || c.globeLighting === 'solar') state.globeLighting = c.globeLighting;
@@ -633,15 +630,13 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       const sceneLon = openingSunLon();
       if (sceneLon !== null) state.sunLon = sceneLon;
     } else if (c.sunLon !== undefined) state.sunLon = c.sunLon;
-    if (c.showArrows !== undefined) state.arrows = c.showArrows;
+    state.arrows = false;
     if (c.camera) Object.assign(camera, c.camera);
     if (c.contourDetail !== undefined) state.contourDetail = c.contourDetail;
     if (c.terrainFractal !== undefined) state.terrainFractal = c.terrainFractal;
     if (c.phaseShift !== undefined) state.phaseShift = c.phaseShift;
     if (c.bendScale !== undefined) state.bendScale = c.bendScale;
     if (c.crossSamples !== undefined) state.crossSamples = c.crossSamples;
-    if (c.layer === 'coast' || c.layer === 'economy' || c.layer === 'boundary') state.layer = 'background';
-    else if (c.layer && LAYER_VALUES.includes(c.layer)) state.layer = c.layer as ViewerSettings['layer'];
     if (c.frontLayer && (['control', 'evidence', 'river', 'divide', 'city', 'mobility', 'speed'] as const).includes(c.frontLayer as any)) {
       frontline.layer = c.frontLayer as ViewerSettings['frontLayer'];
     }
@@ -653,10 +648,10 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     }
     state.heightOverlay = c.layers?.heightOverlay ?? BATTLE_TERRAIN_LAYERS.heightOverlay;
     state.landscapeOverlay = c.layers?.landscapeOverlay ?? BATTLE_TERRAIN_LAYERS.landscapeOverlay;
-    state.waterOverlay = waterOverlaySetting(c.layer, c.layers) ?? state.waterOverlay;
-    state.economyOverlay = economyOverlaySetting(c.layer, c.layers) ?? state.economyOverlay;
-    state.boundaryOverlay = c.layers?.boundaryOverlay ?? (c.layer === 'boundary' || !!state.boundaryOverlay);
-    state.frontfieldOverlay = c.layers?.frontfieldOverlay ?? (c.layer === 'frontfield' || !!state.frontfieldOverlay);
+    state.waterOverlay = c.layers?.waterOverlay ?? state.waterOverlay;
+    state.economyOverlay = c.layers?.economyOverlay ?? state.economyOverlay;
+    state.boundaryOverlay = c.layers?.boundaryOverlay ?? state.boundaryOverlay;
+    state.frontfieldOverlay = c.layers?.frontfieldOverlay ?? state.frontfieldOverlay;
     state.trafficOverlay = c.layers?.trafficOverlay ?? state.trafficOverlay;
     state.boundaryYear = c.boundaryYear ?? state.boundaryYear;
     state.boundaryScale = c.boundaryScale ?? state.boundaryScale;
@@ -1362,7 +1357,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
   const renderAPI: RenderAPI = {
     async loadVideoProject(project, config) {
       if(project.modeId!=='battle'||project.schemaVersion!==1)throw Error('无法载入该视频项目');
-      if(project.payload===null){await renderAPI.loadProject(config);return;}
+      if(!project.payload)throw Error('视频项目缺少对战剧本');
       await renderAPI.loadBattleScript!(project.payload as BattleScript,config);
     },
     frameTimings,
@@ -1374,59 +1369,6 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     },
     introDuration: INTRO_DURATION,
     outroDuration: OUTRO_DURATION,
-    async loadProject(c) {
-      recordGaze.reset();
-      firstSceneTime = null;
-      outroStartCam = null;
-      const gpu = deps.getGpu();
-      if (!gpu) throw Error(deps.getGpuFailure() || 'WebGL2 unavailable');
-      await deps.datasetsReady;
-      await deps.sharedMapReady;
-      await Promise.all([...gpu.paletteLoads, gpu.loadGlobal().catch(() => {})]);
-      await document.fonts.ready;
-      applyFrame(c);
-      const regHist = state.regionTimeline && Math.round(state.regionYear ?? 2000) < 2000 ? Math.round(state.regionYear) : null;
-      const cityHist = regHist !== null
-        ? (state.cityTimeline && Math.round(state.cityYear ?? 2000) < 2000 ? Math.round(state.cityYear) : regHist)
-        : (state.cityTimeline && Math.round(state.cityYear ?? 2000) < 2000 ? Math.round(state.cityYear) : null);
-      await cities.setHistoricalYear(cityHist);
-      await cities.load();
-      await combatLayer.loadDataset(regHist).catch(() => {});
-      await frontline.load(deps.combatRegionCodes(['Austria', 'Hungary']));
-      frontline.pause();
-      compiledPlan = null;
-      lastRefreshedGpu = null;
-      state.exportMode = true;
-      state.combatActive = true;
-      state.combatVisible = true;
-      frontline.active = true;
-      state.dataset = 'europe';
-      state.region = 'europe';
-      state.combatPair = frontline.scene?.participants || ['Austria', 'Hungary'];
-      applyFrame(c);
-      deps.clearRenderTimer();
-      if ((state.layer === 'frontfield' || state.frontfieldOverlay) && gpu) await gpu.loadFrontField();
-      const eb = deps.getGisBounds() || DEFAULT_EUROPE_BOUNDS;
-      const fullEuCam = { x: (eb[0] + eb[2]) / 2, y: (eb[1] + eb[3]) / 2, scale: Math.max((eb[2] - eb[0]) / c.width, (eb[3] - eb[1]) / c.height) };
-      Object.assign(camera, fullEuCam);
-      if (deps.isGlobeActive()) {
-        globe.stopMotion();
-        globe.syncFromMercator(fullEuCam);
-        globe.pitch = 0;
-        globe.bearing = 0;
-      }
-      await Promise.all([gpu.refresh(camera, state), deps.getRecordLines().refresh(camera, state)]);
-      applyFrame(c);
-      if (!c.camera) {
-        const b = frontline.scene.bounds;
-        Object.assign(camera, { x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2, scale: Math.max((b[2] - b[0]) / c.width, (b[3] - b[1]) / c.height) * 1.04 });
-      }
-      await ensureGpuForCamera(camera, c);
-      await waitForSimulationAt(0);
-      if (gpu.error || gpu.paletteError) throw Error(gpu.error || gpu.paletteError);
-      exportBaseCamera = { ...camera };
-      exportLoaded = true;
-    },
     async loadBattleScript(script, c, opts) {
       restoreRound=undefined;
       recordGaze.reset();
@@ -1448,7 +1390,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       const fb = frontline.getFrontBounds?.() || frontline.getFrontCameraBounds?.() || frontline.scene.bounds;
       compiledPlan.tracker.reset(c.camera || compiledPlan.tracker.desiredAt(0, sb, fb, c.width, c.height, null, scriptedCoverage(0, c)?.fit));
       if(saved)await applyCheckpoint(saved);
-      return { bounds: frontline.scene.bounds, participants: frontline.scene.participants || ['Austria', 'Hungary'], duration: frontline.scene.scenario.duration };
+      return { bounds: frontline.scene.bounds, participants: frontline.scene.participants, duration: frontline.scene.scenario.duration };
     },
     async renderIntroAt(introTime, c, gazeOnly = false) {
       if (!exportLoaded) throw Error('Load project first');

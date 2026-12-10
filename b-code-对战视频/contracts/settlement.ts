@@ -43,7 +43,7 @@ export interface ParcelEdit extends AreaSelection {
  cut?:{start:Point;end:Point;inside:Point};
 }
 export interface Claim {
- // Older adm-v1 scripts use these references during replay.
+ // Administrative references used for semantic replay.
  region?:string;
  parentRegion?:string;
  excludedRegions?:string[];
@@ -129,12 +129,9 @@ export interface FactionTransition {
  summary?:string;
  settlement?:Settlement;
 }
-// Older scripts selected the treaty camera and continuation country from the recorded totals.
 export function settlementSubject(s:Settlement):string{
  if(s.annex)return s.annex.from;
  if(s.subject)return s.subject;
- const legacy=(s as {spent?:unknown}).spent;
- if(Array.isArray(legacy)&&legacy.length===2&&legacy.every(Number.isFinite))return legacy[0]>=legacy[1]?s.pair[1]:s.pair[0];
  return s.claims[0]?.from??s.pair[1];
 }
 export const settlementEnd=(s:Settlement)=>s.time+(s.sequence?.duration??3);

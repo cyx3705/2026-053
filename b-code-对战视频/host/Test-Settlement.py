@@ -34,7 +34,7 @@ class SettlementTest(unittest.TestCase):
         features = {'AAA': [('Front', sh.box(5, 0, 6, 1)), ('Inland', sh.box(0, 0, 1, 1))],
                     'BBB': [('Neighbour', blue)]}
         def get(_, path):
-            iso = path.split('/')[2]
+            iso = path.split('/')[-2]
             return {'features': [
                 {'geometry': sh.geometry.mapping(g), 'properties': {'name': name}}
                 for name, g in features[iso]]}

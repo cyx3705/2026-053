@@ -1,9 +1,7 @@
-import {NomosCities} from '../../../2026-052-NomosCore/b-code-图引擎/src/cities.js';
 import {placeMapCanvas} from '../../../2026-052-NomosCore/b-code-图引擎/src/map-compositor.js';
-import {historicalControlPolygons,prepareBattlePocketGeography,rescaleDrivesForMetric,unionBounds} from './combat-builder.js';
+import {historicalControlPolygons,rescaleDrivesForMetric,unionBounds} from './combat-builder.js';
 import {inBattleDomain, resolveBattleOrders, type BattleOrderItem} from './battle-orders.js';
 import {apiFetch} from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js';
-import {element, nomosFont} from '../../../2026-052-NomosCore/b-code-图引擎/src/dom.js';
 import type {Drive, RenderedMessage, ColorsMessage, Probe, Scene, GridModel, RenderRequest, FractalModel, Bounds, ScenarioSituation, MapState, ControlRegionEntry, ExportWorkerInput, SolverExportCheckpoint, Point} from '../contracts/battle-types.js';
 import {NomosMapFractalView} from '../../../2026-052-NomosCore/b-code-图引擎/src/fractal.js';
 import {FrontlineGPU} from './frontline-gpu.js';
@@ -51,7 +49,7 @@ export interface FrontlineExportCheckpoint {
 }
 /* Fixed-step grid truth; extracted fractal curves are rendering only. */
 export const NomosFrontline=class {
- declare acceptedRevision:number; declare acceptedViewKey:string; declare integrated:boolean; declare sharedFractalModel: import("../contracts/battle-types.js").FractalModel; declare fractalDisplay:boolean;
+ declare acceptedRevision:number; declare acceptedViewKey:string; declare sharedFractalModel: import("../contracts/battle-types.js").FractalModel; declare fractalDisplay:boolean;
  declare gpu: FrontlineGPU|null|undefined;
  declare frontBounds: Bounds|null;
  declare activeFrontBounds: Bounds|null;
@@ -76,12 +74,10 @@ export const NomosFrontline=class {
  declare fractalIntensity: any;
  declare fractalModel: FractalModel;
  declare fractalStrength: any;
- declare images: any;
  declare lastDrawMs: any;
  declare lastRasterMs: any;
  declare layer: any;
  declare modelData: GridModel;
- declare neutralRings: any;
  declare perf: {frames:number[];draw:number[];path:number[];geometry:Record<string,number>[];lag:number[]};
  declare perfReportAt: any;
  declare playing: any;
@@ -107,7 +103,6 @@ export const NomosFrontline=class {
  declare solverMetrics: any;
  declare sourceStrength: any;
  declare speed: any;
- declare terrain: any;
  declare time: any;
  declare window: any;
  openEnded=false;
@@ -151,15 +146,6 @@ export const NomosFrontline=class {
   this.discardFutureWorkerEpochs();
   this.worker?.postMessage({type:'temperature',temperature,temperatureMin:this.temperatureMin,surgeKm:this.surgeKm});
  }
- async load(regionCodes?: (string|undefined)[]){
-  if(this.scene&&!this.scene.generic)return this.scene;
-  const response=await apiFetch('/frontline-scenario');if(!response.ok)throw Error('请先准备战线场景并重启引擎');
-  const scene=await response.json();
-  const terrain=new Image();terrain.src='/frontline-terrain.png';await terrain.decode();
-  this.images={};for(const kind of ['evidence','river','divide','city','mobility']){const image=new Image();image.src='/frontline-'+kind+'.png';await image.decode();this.images[kind]=image;}
-  if(scene.schemaVersion!==8)throw Error('请重新准备二维战线场景');
-  const r=await apiFetch('/frontline-model');if(!r.ok)throw Error('前沿模型载入失败');this.modelData=await r.json();this.modelData.thermalDamping=2;await prepareBattlePocketGeography(this.modelData,apiFetch,{participants:scene.participants});if(!this.sharedFractalModel){try{this.modelData.guidance=await NomosMapFractalView.loadGuidance();}catch{}}this.terrain=terrain;return this.loadSession(scene,this.modelData,regionCodes);
- }
  remote=false;
  remoteOrders?: (items:BattleOrderItem[])=>Promise<Drive[]>;
  loadSession(scene:Scene,model:GridModel,regionCodes?:ControlRegionEntry[]|(string|undefined)[],restoreWorker=false){
@@ -183,7 +169,6 @@ export const NomosFrontline=class {
   this.chronicles=Array.isArray(scene.chronicles)?scene.chronicles.map(e=>({...e})):[];
   this.chronicles.sort((a,b)=>a.time!==b.time?a.time-b.time:a.id.localeCompare(b.id));
   const g=scene.political.domain;this.domainRings=(g.type==='Polygon'?[g.coordinates]:g.coordinates).flat();
-  this.neutralRings=scene.political.borders.filter(b=>!(b.left==='Austria'&&b.right==='Hungary'||b.left==='Hungary'&&b.right==='Austria')).map(b=>b.points);
   const guidance=this.sharedFractalModel?.guidance||this.modelData.guidance;
   this.fractalModel=this.sharedFractalModel||{bounds:this.modelData.bounds,width:this.modelData.width,height:this.modelData.height,dynamics:{seed:this.modelData.dynamics.seed},guidance};
   this.gpu?.initModel({...model,guidance});
@@ -714,14 +699,14 @@ this.activeFrontBounds=saved.activeFrontBounds??saved.frontBounds;
   const profileKey=[this.fractalDisplay!==false,this.fractalStrength,this.fractalIntensity,this.sourceStrength].join(':');this.renderProfileKey=profileKey;
   const viewKey=[camera.x,camera.y,camera.scale,state.width,state.height,dpr,this.fractalDisplay!==false,this.fractalStrength,this.fractalIntensity,this.sourceStrength].join(',');this.renderViewKey=viewKey;
   const usingGpu=!!(this.gpu&&this.colors.field);
-  if(usingGpu&&this.integrated){
+  if(usingGpu){
    this.acceptedRevision=this.colorRevision;this.acceptedViewKey=viewKey;this.acceptedProfileKey=profileKey;
    this.renderTime=this.colors.time;if(!this.renderPaths)this.renderPaths={};this.renderLastKey=['gpu',viewKey,1].join(':');
    return;
   }
-  const versions=this.colors.versions,key=usingGpu?['gpu',viewKey,this.integrated?1:0].join(':'):[this.colorRevision,...Object.values(versions),viewKey].join(':');
+  const versions=this.colors.versions,key=usingGpu?['gpu',viewKey].join(':'):[this.colorRevision,...Object.values(versions),viewKey].join(':');
   if(key===this.renderLastKey)return;
-  const groups:Record<string,any>=usingGpu?{...(!this.integrated?{borders:this.neutralRings}:{}),...(this.acceptedViewKey===viewKey&&this.acceptedProfileKey===profileKey?{}:{domain:this.domainRings})}:{...(!this.integrated?{borders:this.neutralRings}:{}),...(this.acceptedViewKey===viewKey&&this.acceptedProfileKey===profileKey?{}:{domain:this.domainRings}),owner:this.colors.rings,...this.colors.layers};
+  const groups:Record<string,any>=usingGpu?{...(this.acceptedViewKey===viewKey&&this.acceptedProfileKey===profileKey?{}:{domain:this.domainRings})}:{...(this.acceptedViewKey===viewKey&&this.acceptedProfileKey===profileKey?{}:{domain:this.domainRings}),owner:this.colors.rings,...this.colors.layers};
   if(!Object.keys(groups).length){this.renderLastKey=key;return;}
   const halfW=state.width*camera.scale/2,halfH=state.height*camera.scale/2;
   this.renderQueued={key,type:'render',id:(this.renderSerial=(this.renderSerial||0)+1),viewKey,profileKey,revision:this.colorRevision,time:this.colors.time,
@@ -764,10 +749,10 @@ this.activeFrontBounds=saved.activeFrontBounds??saved.frontBounds;
    const key=[this.colors.versions?.owner,camKey,w,h,dpr,state.fractalDpr,state.fractalModel?.guidance?.identity,state.combatVisible,state.regionInteracting?1:0,this.fractalDisplay!==false,this.fractalStrength,this.fractalIntensity,this.sourceStrength,state.glowStyle??state.frontGlowStyle??'3'].join(':');
    if(this.gpuControlKey!==key){
     const start=performance.now();
-    this.gpu.render(camera,w,h,dpr,this.scene,this.fractalModel,this.fractalDisplay!==false,this.fractalStrength,this.fractalIntensity,this.sourceStrength,true,gFrame,this.integrated?state:undefined);
+    this.gpu.render(camera,w,h,dpr,this.scene,this.fractalModel,this.fractalDisplay!==false,this.fractalStrength,this.fractalIntensity,this.sourceStrength,true,gFrame,state);
     this.gpuControlKey=key;this.lastRasterMs=performance.now()-start;
    }
-   if(state.liveComposite&&this.integrated){
+   if(state.liveComposite){
      const c=this.gpu.canvas;
      placeMapCanvas(c,'overlay');
     c.style.display='block';
@@ -862,25 +847,12 @@ this.activeFrontBounds=saved.activeFrontBounds??saved.frontBounds;
   this.window={x0:Math.max(b[0],camera.x-w/2*camera.scale),x1:Math.min(b[2],camera.x+w/2*camera.scale),y0:Math.max(b[1],camera.y-h/2*camera.scale),y1:Math.min(b[3],camera.y+h/2*camera.scale),footprint:Math.max(1,camera.scale*2)};
   this.displayPixel=camera.scale;this.updateColors();
   ctx.save();if(!isGlobe){ctx.beginPath();ctx.rect(left,top,right-left,bottom-top);ctx.clip();}
-  const event=this.event(),layer=this.integrated?this.layer:(this.layer==='control'?(event?.layer||'control'):this.layer);
-  const legend=document.getElementById('frontLegendText'),bar=document.getElementById('frontLegendBar');
-  if(legend)legend.textContent=layer==='mobility'?'机动率约 0.009–1：暗色受阻，亮色更快':layer==='speed'?'速度诊断：底图为综合倾向场；鼠标探针查询网格归属':layer==='control'?'三层控制区：一级推进（3秒转二级） → 二级稳固 → 三级整县淡入（防守方不降级）':'暗色：低倾向 → 金白：高倾向（非概率）';
-  if(bar)bar.style.background=layer==='speed'?'linear-gradient(90deg,rgb(60,175,245),rgb(158,138,155),rgb(255,100,65))':layer==='control'?'linear-gradient(90deg,#a70c32 0%,#a70c32 16%,#ee4052 16%,#ee4052 32%,#ff9470 32%,#ff9470 48%,transparent 48%,transparent 52%,#123dcc 52%,#123dcc 68%,#2865ff 68%,#2865ff 84%,#55b8ff 84%)':'linear-gradient(90deg,#0c172b,#12546f,#229991,#f6c54b,#fff5d0)';
-  if(!this.integrated||layer!=='control'){const image=layer==='control'?this.terrain:this.images?.[layer==='speed'?'evidence':layer];if(image)ctx.drawImage(image,left,top,right-left,bottom-top);}
+  const layer=this.layer;
   const dpr=Math.max(1,Math.hypot(ctx.getTransform().a,ctx.getTransform().b));
   this.requestRender(camera,state,dpr);
   if(layer==='control')this.drawControl(ctx,camera,state,dpr);
-  // Only borders with neutral countries remain; no line separates control tiers or factions.
-  ctx.save();ctx.strokeStyle='#273b42';ctx.lineWidth=1.2;ctx.setLineDash([5,3]);
-  if(!this.integrated&&this.renderPaths?.borders){ctx.translate((b[0]-camera.x)/camera.scale+w/2,(camera.y-b[1])/camera.scale+h/2);ctx.scale(1/camera.scale,-1/camera.scale);ctx.lineWidth=1.2*camera.scale;ctx.setLineDash([5*camera.scale,3*camera.scale]);ctx.stroke(this.renderPaths.borders);}ctx.restore();
-  if(!this.integrated&&element('frontCities')?.checked)NomosCities.drawRows(ctx,camera,{...state,fractalModel:this.fractalModel,fractalDpr:dpr,contourDetail:this.fractalDisplay!==false,bendStrength:this.fractalStrength,fractalIntensity:this.fractalIntensity,sourceStrength:this.sourceStrength},s.cities);
   ctx.restore();
-  if((!this.integrated||state.exportMode)&&!state.hideFrontBanner){ctx.save();ctx.fillStyle='#142834ed';ctx.fillRect(15,h-83,Math.min(w-30,720),68);ctx.fillStyle='#f3e6ca';ctx.font=nomosFont(15);
-  const cmd=this.command();
-  ctx.fillText('架空 · 奥地利（红） VS 匈牙利（蓝）   T + '+Math.floor(this.time/60)+':'+String(Math.floor(this.time%60)).padStart(2,'0'),29,h-55);
-  ctx.font=nomosFont(12);ctx.fillStyle='#b7cbd1';ctx.fillText((event?.text||cmd?.caption||'相持拉锯 · 二维局部扰动')+(state.exportMode?'':' · 网格推进 / 分形显示'+(this.renderStats?.precisionLimited?'（已达显示预算）':'')+' · 绘制 '+(this.drawAverage||0).toFixed(1)+' ms'+(this.renderTime!==undefined&&this.time-this.renderTime>.25?' · 画面落后 '+(this.time-this.renderTime).toFixed(2)+' s':'')+(this.error?' · '+this.error:'')),29,h-31);ctx.restore();}
-  if(!this.integrated){element('frontTime').value=this.time;element('frontTimeValue').textContent=Math.floor(this.time/60)+':'+String(Math.floor(this.time%60)).padStart(2,'0')+' / 5:00';
-  element('frontPlay').textContent=this.playing?'暂停':'播放';}this.perf.draw.push(performance.now()-frameStart);this.perf.lag.push(Math.max(0,this.time-(this.renderTime??this.colors?.time??this.time))*1000);
+  this.perf.draw.push(performance.now()-frameStart);this.perf.lag.push(Math.max(0,this.time-(this.renderTime??this.colors?.time??this.time))*1000);
   if(frameStart-(this.perfReportAt||0)>1000){
    const summary=a=>{if(!a.length)return null;const v=a.slice(-600).sort((a,b)=>a-b);return {median:v[Math.floor(v.length*.5)],p95:v[Math.floor(v.length*.95)]};};
    const report={frame:summary(this.perf.frames),draw:summary(this.perf.draw),path:summary(this.perf.path),lag:summary(this.perf.lag),stages:{...this.perf.geometry.at(-1),rasterMs:this.lastRasterMs},strength:this.fractalStrength??1,scale:camera.scale,time:this.colors?.time};

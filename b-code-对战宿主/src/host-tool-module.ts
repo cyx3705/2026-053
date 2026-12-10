@@ -14,15 +14,15 @@ const string={type:'string'};
 const task={type:'object',properties:{taskId:string,state:string,progress:{type:'number'}}};
 const report={type:'object',required:['ok','issues'],properties:{ok:{type:'boolean'},issues:{type:'array',items:{type:'object'}},module:string,method:string,example:string,result:{}}};
 const workflow:Record<string,{label:string;group:string;outputSchema:ToolSchema;id?:string;map?:string;panel?:string;contextual?:boolean}>={
- [command.exportVideo]:{id:'export',label:'导出视频',group:'output',map:'播放与场景',panel:'历史验收测试 › 奥匈历史剧本与离线导出',outputSchema:task},
+ [command.exportVideo]:{id:'export',label:'导出视频',group:'output',map:'播放与场景',outputSchema:task},
  [command.listExports]:{label:'查看已导出视频',group:'output',panel:'主界面 › 刷新视频列表',outputSchema:{type:'object',properties:{exports:{type:'array'}}}},
  nomos_generate_cover:{label:'生成成片封面',group:'output',outputSchema:{type:'object',properties:{coverPath:string,coverPath4x3:string}}},
  [command.publish]:{id:'bili',label:'投稿或保存 B 站草稿',group:'accounts',map:'播放与场景',panel:'主界面 › 保存草稿或立即投稿',outputSchema:task},
  [command.accountStatus]:{label:'查看 B 站登录状态',group:'accounts',panel:'主界面 › 刷新登录态',outputSchema:{type:'object',properties:{loggedIn:{type:'boolean'}}}},
  [command.login]:{label:'登录 B 站账号',group:'accounts',panel:'主界面 › 生成 B 站登录二维码',outputSchema:object},
  [command.logout]:{label:'退出 B 站账号',group:'accounts',panel:'主界面 › 退出当前号',outputSchema:object},
- [command.taskStatus]:{label:'查看任务进度',group:'tasks',panel:'主界面及历史验收测试 › 当前投稿或导出进度',outputSchema:{anyOf:[{type:'object',properties:{state:string,progress:{type:'number'},msg:string,output:string}},{type:'array',items:object}]}},
- [command.cancelTask]:{label:'取消后台任务',group:'tasks',panel:'主界面或历史验收测试 › 取消正在运行的任务',outputSchema:object},
+ [command.taskStatus]:{label:'查看任务进度',group:'tasks',panel:'主界面 › 当前投稿进度',outputSchema:{anyOf:[{type:'object',properties:{state:string,progress:{type:'number'},msg:string,output:string}},{type:'array',items:object}]}},
+ [command.cancelTask]:{label:'取消后台任务',group:'tasks',panel:'主界面 › 取消投稿任务',outputSchema:object},
  nomos_system_status:{label:'查看宿主与导播状态',group:'tasks',outputSchema:{type:'object',properties:{ready:{type:'boolean'},hostUrl:string,director:object,recentTasks:{type:'array'}}}},
 };
 const workflowMethods:ToolMethod[]=hostMcpSchemas.map(({name,description,inputSchema})=>{

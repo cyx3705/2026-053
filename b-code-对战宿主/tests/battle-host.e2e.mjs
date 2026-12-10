@@ -19,7 +19,7 @@ async function freePort() {
   return port;
 }
 
-test('NomosBattle host e2e: base runtime, battle solvers, compat routes, and MCP', { timeout: 60000 }, async t => {
+test('NomosBattle host e2e: base runtime, battle solvers, engine routes, and MCP', { timeout: 60000 }, async t => {
   const port = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const runtimeDir = await mkdtemp(resolve(tmpdir(), 'nomos-battle-e2e-'));
@@ -68,21 +68,26 @@ test('NomosBattle host e2e: base runtime, battle solvers, compat routes, and MCP
   const gridFloats = new Float32Array(gridBuf);
   assert.ok(gridFloats.every(Number.isFinite));
 
-  // Core + Battle compatibility routes
-  const codesRes = await fetch(`${baseUrl}/combat-country-codes`);
+  // Core engine routes used by Battle
+  const codesRes = await fetch(`${baseUrl}/_engine/regions/codes`);
   assert.equal(codesRes.status, 200);
   const codesJson = await codesRes.json();
   assert.ok(codesJson.countryCodes && typeof codesJson.countryCodes === 'object' && Object.keys(codesJson.countryCodes).length > 50);
 
-  const fpRes = await fetch(`${baseUrl}/administrative-footprint/DEU`);
+  const fpRes = await fetch(`${baseUrl}/_engine/regions/footprint/DEU`);
   assert.equal(fpRes.status, 200);
   const fpJson = await fpRes.json();
   assert.ok(fpJson);
 
-  const polyRes = await fetch(`${baseUrl}/region-polygons/DEU/1`);
+  const polyRes = await fetch(`${baseUrl}/_engine/regions/polygons/DEU/1`);
   assert.equal(polyRes.status, 200);
   const polyJson = await polyRes.json();
   assert.ok(Array.isArray(polyJson.features) && polyJson.features.length > 0);
+
+  for (const path of ['/combat-country-codes', '/administrative-footprint/DEU', '/region-polygons/DEU/1', '/frontline-trajectory', '/frontline-demo', '/frontline.html', '/frontline-page.js', '/frontline-terrain.png']) {
+    const response = await fetch(baseUrl + path);
+    assert.equal(response.status, 404, path);
+  }
 
   const catalogRes = await fetch(`${baseUrl}/api/map/catalog`);
   assert.equal(catalogRes.status, 200);

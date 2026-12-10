@@ -58,10 +58,6 @@ export class Arbitration {
   private countryId?:(id:string)=>string|undefined,
   private citiesResolver?:()=>any[]
  ){}
- async attach(session:string,load:(s:BattleScript,t:number)=>Promise<void>){
-  const {state,script}=await request({action:'open',session});
-  await load(script,state.time);this.scene=this.front.scene;this.wasPlaying=false;this.apply(state);
- }
  get current(){return this.front.scene===this.scene?this.state:undefined;}
  get settlement():Settlement|undefined{return this.front.scene?.settlement;}
  get factions():WarFactions{return this.front.activeFactions();}
@@ -807,8 +803,7 @@ export class Arbitration {
     const wire=await request({...restCmd,session:s.session,revision:cmd.revision??s.revision,...(closeReceipt?{closeReceipt:true}:{}),
      ...(!finishing&&cmd.action!=='status'?await this.deferredFront(s):{})});
     if(cmd.action==='status'&&!wire.phase)return s;
-    // Older local hosts return the full state even if asked for a receipt.
-    const res:ArbitrationState=closeReceipt&&!wire.preview?closedDraft(s,wire):wire;
+    const res:ArbitrationState=closeReceipt?closedDraft(s,wire):wire;
     if(res.phase==='confirmed'&&mapMarker){
      const marker=confirmedDraftMarker(res,id=>COUNTRY_ZH_NAMES[id]||id);
      this.emitMarker({...marker,point:this.resolveAnchor(marker.focus,res.preview.countryBorders),option:mapMarker});

@@ -1,7 +1,7 @@
 import {unpackFloatMembers} from './live-map-codec.js';
 
 type LiveState={session:string;frame:number;time:number;phase:string;playbackRate?:number};
-type MapSnapshot=LiveState&{geometryId:number;field:any;historyId?:number;history?:string|object};
+type MapSnapshot=LiveState&{geometryId:number;field:any;historyId?:number;history?:object};
 
 export function connectLiveMap(handlers:{
  ready:()=>Promise<void>;
@@ -35,7 +35,7 @@ export function connectLiveMap(handlers:{
    while(token===generation&&active&&painted<version){
     const seen=version;
     await handlers.ready();
-    const r=await fetch('/live/map?'+new URLSearchParams({format:'object',history:String(historyId),session:current?.session??''}));
+    const r=await fetch('/live/map?'+new URLSearchParams({history:String(historyId),session:current?.session??''}));
     if(!r.ok)throw Error('共享地图读取失败');
     const session=r.headers.get('X-Nomos-Session'),hint=r.headers.get('X-Nomos-Geometry');
     const fetchAhead=session&&hint!==null&&(!requested||requested===session)&&(current?.session!==session||Number(hint)!==geometryId);
@@ -54,8 +54,8 @@ export function connectLiveMap(handlers:{
     }
     if(token!==generation)return;
     if(current?.frame!==map.frame||first){
-     const history=typeof map.history==='string'?JSON.parse(map.history):map.history??sceneHistory;
-     const values=typeof map.field==='string'?JSON.parse(map.field):map.field;
+     const history=map.history??sceneHistory;
+     const values=map.field;
      unpackFloatMembers(values.colors);
      if(map.historyId!==undefined)Object.assign(values,history);
      handlers.paint(map,geometry,values,first);

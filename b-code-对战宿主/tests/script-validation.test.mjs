@@ -15,24 +15,26 @@ const result=await build({
 const {validateBattleScript,parseBattleScript,formatBattleScript,computeIntroVisuals,computeIntroCamera,computeIntroGlobePose,INTRO_DURATION}
  =await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
 
-test('strict validation diagnoses the original directive line while the replay parser accepts legacy extras',()=>{
+test('validation and playback diagnose the same directive line',()=>{
  const script='# Header comment\nbattle Austria vs Hungary intro=false\n@0 camera mdoe=overview';
  const result=validateBattleScript(script);
  assert.equal(result.ok,false);
  assert.equal(result.errors[0].line,3);
  assert.match(result.errors[0].message,/mdoe/);
- assert.equal(parseBattleScript(script).meta.includeIntro,false);
- assert.equal(parseBattleScript('@0 camera mode=overview').meta.scenario,'austria-hungary');
+ assert.throws(()=>parseBattleScript(script),/Line 3.*mdoe/);
+ assert.throws(()=>parseBattleScript('@0 camera mode=overview'),/Expected battle header/);
  assert.equal(validateBattleScript('# Header comment\n@0 camera mode=overview').errors[0].line,2);
  assert.equal(validateBattleScript('battle Austria vs Hungary intro=no').ok,false);
+ assert.equal(validateBattleScript('battle scenario=austria-hungary').ok,false);
+ assert.equal(validateBattleScript('battle').ok,false);
  assert.equal(validateBattleScript('battle Austria vs Hungary\n@0 pressure point=[4]').errors[0].line,2);
  assert.equal(validateBattleScript('battle Austria vs Hungary\n@0 situation text="broken').errors[0].line,2);
 });
 
 test('timeline tracks, actual video frames, coverage gaps, and ending survive DSL and JSON round trips',()=>{
  const source=`battle Austria vs Hungary duration=11 fps=30 intro=0
-@0 situation text="开始" duration=2
-@9 situation text="继续" duration=20
+@0 situation text="开始"
+@9 situation text="继续"
 @10 event kind=treaty title="终局"`;
  const parsed=parseBattleScript(source);
  const result=validateBattleScript(source);
@@ -50,8 +52,8 @@ test('timeline tracks, actual video frames, coverage gaps, and ending survive DS
  });
  assert.deepEqual(validateBattleScript(JSON.stringify(parsed)),result);
  const legacyJson=JSON.stringify({...parsed,situations:parsed.situations.map(s=>({...s,duration:0.5}))});
- assert.deepEqual(parseBattleScript(legacyJson,{strict:true}),parsed);
- assert.deepEqual(validateBattleScript(legacyJson),result);
+ assert.throws(()=>parseBattleScript(legacyJson),/situations\[0\]\.duration/);
+ assert.equal(validateBattleScript(legacyJson).ok,false);
  assert.ok(formatBattleScript(parsed).split('\n').filter(line=>line.includes(' situation ')).every(line=>!line.includes(' duration=')));
  const invalidJson=validateBattleScript(JSON.stringify({...parsed,meta:{...parsed.meta,fsp:30}}));
  assert.equal(invalidJson.ok,false);
@@ -59,14 +61,13 @@ test('timeline tracks, actual video frames, coverage gaps, and ending survive DS
  assert.equal(validateBattleScript(source.replace('intro=0','intro=true')).frames,534);
 });
 
-test('legacy arrows without a faction are discarded and faction colors survive script round trips',()=>{
+test('arrows require a faction and faction colors survive script round trips',()=>{
  const source=`battle Austria vs Hungary
-@1 attack from=[1,2] to=[3,4]
 @2 attack side=red from=[1,2] to=[3,4]
 @3 fortify side=blue path=[[3,4],[5,6]]
 @4 defend actor=Hungary from=[3,4] to=[5,6]
 @5 pressure point=[1,2] pressure=30`;
- const parse=value=>parseBattleScript(value,{strict:true});
+ const parse=value=>parseBattleScript(value);
  const affiliations=script=>script.orders.map(({kind,side,actor})=>[kind,side,actor]);
  const script=parse(source);
  assert.deepEqual(affiliations(script),[
@@ -74,12 +75,13 @@ test('legacy arrows without a faction are discarded and faction colors survive s
  ]);
  assert.deepEqual(affiliations(parse(formatBattleScript(script))),affiliations(script));
  const legacy={...script,orders:[{...script.orders[0],side:undefined},...script.orders]};
- assert.deepEqual(affiliations(parse(JSON.stringify(legacy))),affiliations(script));
+ assert.throws(()=>parse(JSON.stringify(legacy)),/Expected side or actor/);
+ assert.throws(()=>parse(`battle Austria vs Hungary\n@1 attack from=[1,2] to=[3,4]`),/requires side or actor/);
 });
 
 test('a confirmed settlement sets actual duration and ends the live coverage requirement',()=>{
  const source=`battle Austria vs Hungary duration=120 intro=false
-@0 situation text="开局到签约" duration=4
+@0 situation text="开局到签约"
 settlement {"time":4,"pair":["Austria","Hungary"],"budget":[0,0],"spent":[0,0],"claims":[],"borders":[[],[]]}`;
  const result=validateBattleScript(source);
  assert.equal(result.ok,true);

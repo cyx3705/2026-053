@@ -97,7 +97,7 @@ function plan(entries:Entry[],codeFor:(name:string)=>string|undefined,overrides:
   if(index>=publishFrom)for(const id of s.affectedIds??[])owner(id);
   if(annex)moves.push([annex.from,annex.to,null]);
   for(const c of s.claims){
-   if(!c.region)throw Error('旧版行政拓扑缺少选区');
+   if(!c.region)throw Error('行政拓扑缺少选区');
    if(c.region.startsWith('ring:')){
     const fc=codeFor(c.from);
     if(fc){codes.add(fc);layers.add(fc+'-2');}

@@ -32,7 +32,6 @@ async function loadBattleScriptContract(){
 test('viewerSettingsToDefaults maps all supported fields and omits undefined keys', async () => {
  const {viewerSettingsToDefaults}=await loadBattleScriptContract();
  const full=viewerSettingsToDefaults({
-  layer:'background',
   projection:'globe',
   globeLighting:'solar',
   globeAtmosphere:false,
@@ -85,7 +84,6 @@ test('viewerSettingsToDefaults maps all supported fields and omits undefined key
   contourDetail:false,
   terrainFractal:false,
   phaseShift:-0.1,
-  layer:'background',
   frontLayer:'evidence'
  });
 
@@ -96,17 +94,11 @@ test('viewerSettingsToDefaults maps all supported fields and omits undefined key
  assert.deepEqual(viewerSettingsToDefaults({terrainFractal:'false',displayQuality:1.2}).view,
   {displayQuality:1.2});
 
- const legacyFrontfield=viewerSettingsToDefaults({layer:'frontfield'});
- assert.equal(legacyFrontfield.view.layer,'background');
- assert.equal(legacyFrontfield.view.layers?.frontfieldOverlay,true);
-
- assert.deepEqual(viewerSettingsToDefaults({cityTimeline:true,cityYear:500}).view,
-  {regionTimeline:true,regionYear:500});
- assert.deepEqual(viewerSettingsToDefaults({regionTimeline:true,regionYear:0,cityTimeline:true,cityYear:500}).view,
+ assert.deepEqual(viewerSettingsToDefaults({regionTimeline:true,regionYear:0}).view,
   {regionTimeline:true,regionYear:0});
  assert.deepEqual(viewerSettingsToDefaults({regionTimeline:false,regionYear:1999}).view,
   {regionTimeline:true,regionYear:1999});
- assert.deepEqual(viewerSettingsToDefaults({regionTimeline:false,regionYear:2000,cityTimeline:true,cityYear:500}).view,
+ assert.deepEqual(viewerSettingsToDefaults({regionTimeline:false,regionYear:2000}).view,
   {regionTimeline:false,regionYear:2000});
 });
 
@@ -133,7 +125,6 @@ test('mergeExportView prefers latest webpage settings over stale script view whi
   },
   {
    displayQuality:2.0,
-   showArrows:true,
    layers:{cities:false,arrows:true}
   }
  );
@@ -147,7 +138,6 @@ test('mergeExportView prefers latest webpage settings over stale script view whi
  assert.deepEqual(merged.highlightColor,[196,48,43]);
  assert.equal(merged.soloHighlight,true);
  assert.equal(merged.hideCornerHud,true);
- assert.equal(merged.showArrows,false);
  assert.deepEqual(merged.layers,{
   cities:false,
   borders:true,
@@ -155,14 +145,6 @@ test('mergeExportView prefers latest webpage settings over stale script view whi
   frontfieldOverlay:true
  });
 
- const legacy=mergeExportView(
-  {layer:'frontfield',displayQuality:1.0},
-  {layer:'boundary',layers:{boundaryOverlay:undefined}}
- );
- assert.equal(legacy.displayQuality,2);
- assert.equal(legacy.layer,'background');
- assert.equal(legacy.layers?.boundaryOverlay,true);
- assert.equal(legacy.layers?.frontfieldOverlay,true);
 });
 
 test('MAP-OVERLAY-007 battle export supplies terrain defaults and respects explicit layer choices',async()=>{
@@ -239,7 +221,7 @@ test('MAP-SETTINGS-001 GATE: frontline preferences survive browser and host rest
    if(path==='/main.js')return route.fulfill({contentType:'text/javascript',body:main.outputFiles[0].text});
    if(path==='/viewer-settings'||/\.(js|css)$/.test(path))return route.continue();
    if(path==='/frontline-fractal')return route.fulfill({json:{bounds:[0,0,100,100],gridResolution:[2,2],seed:1}});
-   if((path==='/_engine/regions/snapshot'||path==='/historical-countries')&&new URL(route.request().url()).searchParams.get('year')==='2000'){
+   if(path==='/_engine/regions/snapshot'&&new URL(route.request().url()).searchParams.get('year')==='2000'){
     const empty=Buffer.alloc(56);
     empty.write('NMCC');
     empty.writeUInt32LE(1,4);
@@ -248,7 +230,7 @@ test('MAP-SETTINGS-001 GATE: frontline preferences survive browser and host rest
    return route.fulfill({status:404});
   });
   await page.goto(url+'/?demo=settings');
-  await page.waitForFunction(()=>!!window.nomosRender);
+  await page.waitForFunction(()=>!!window.nomos && document.querySelector("#openControl"));
   return page;
  }
  const inspect=page=>page.evaluate(()=>{
@@ -285,7 +267,7 @@ test('MAP-SETTINGS-001 GATE: frontline preferences survive browser and host rest
  const displayed={...expected};
  assert.deepEqual(await read(),expected);
  await page.reload();
- await page.waitForFunction(()=>!!window.nomosRender);
+ await page.waitForFunction(()=>!!window.nomos && document.querySelector("#openControl"));
  assert.deepEqual(await inspect(page),displayed);
 
  // A replay's current dynamics must never become the next battle's defaults when another setting is edited.

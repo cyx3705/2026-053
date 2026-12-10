@@ -83,7 +83,7 @@ export interface DirectorController {
  sharedMap(includeHistory?:boolean|'external'):SharedMapFrame;
  getTelemetry():Promise<BattleTelemetry>;
 }
-export interface RenderAPI extends VideoRenderAPI { loadProject(config:FrameConfig):Promise<void>; loadBattleScript?(script:BattleScript,config:FrameConfig,opts?:{startEpochIndex?:number;skipInitialSim?:boolean;confirmedTerritories?:boolean;checkpointUrl?:string}):Promise<{bounds:Bounds;participants:[string,string];duration:number}>; captureExportCheckpoint?(url:string,appliedIds?:{orders:string[];dynamics:string[]}):Promise<void>; coverFrontBounds?():Bounds|null; battle?:DirectorController }
+export interface RenderAPI extends VideoRenderAPI {  loadBattleScript?(script:BattleScript,config:FrameConfig,opts?:{startEpochIndex?:number;skipInitialSim?:boolean;confirmedTerritories?:boolean;checkpointUrl?:string}):Promise<{bounds:Bounds;participants:[string,string];duration:number}>; captureExportCheckpoint?(url:string,appliedIds?:{orders:string[];dynamics:string[]}):Promise<void>; coverFrontBounds?():Bounds|null; battle?:DirectorController }
 export interface BattleGuidance {
  theaterSpanKm:{width:number;height:number};
  gridCellKm?:number;

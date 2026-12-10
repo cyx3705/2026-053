@@ -9,11 +9,10 @@ import {build} from 'esbuild';
 const bundled=await build({stdin:{contents:`
  export * from '../b-code-对战视频/contracts/battle-script.ts';
  export * from '../b-code-对战视频/host/director-territories.ts';
- export * from '../b-code-对战视频/host/territory-migration.ts';
  export * from '../b-code-对战视频/contracts/territory-replay.ts';
  export * from '../b-code-对战视频/contracts/territory-topology.ts';`,resolveDir:fileURLToPath(new URL('..',import.meta.url))},
  bundle:true,format:'esm',platform:'node',write:false});
-const {DirectorTerritories,LiveTerritorySnapshots,TerritoryTopology,TerritoryOwners,replayTerritories,hydrateFrozenSettlement,arbitrationScript,formatBattleScriptWithAssets,parseBattleScript,migrateTerritories}=await import(
+const {DirectorTerritories,LiveTerritorySnapshots,TerritoryTopology,TerritoryOwners,replayTerritories,hydrateFrozenSettlement,arbitrationScript,formatBattleScriptWithAssets,parseBattleScript}=await import(
  'data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].contents).toString('base64'));
 
 function grid(w,h,members){
@@ -94,7 +93,7 @@ test('ADM-v1 cession, split, annex and terminal county award replay immutable sn
  const {code,assets}=formatBattleScriptWithAssets(script);
  assert.deepEqual(assets,{});
  assert.doesNotMatch(code,/"(?:countryBorders|borders|shapes|geometryRef)"/);
- const restored=parseBattleScript(code,{strict:true});
+ const restored=parseBattleScript(code);
  await replayTerritories(restored.transitions,restored.settlement,codes,load);
  assert.deepEqual(restored.transitions.map(tr=>tr.settlement.countryBorders),snapshots);
  assert.deepEqual(restored.settlement.countryBorders,script.settlement.countryBorders);
@@ -223,60 +222,4 @@ test('live ownership survives atlas refinement and restores a country without lo
  assert.deepEqual(specs.map(spec=>[spec.codes,spec.layers]),[
   [['RUS','UKR'],[]],[['FRA','POL'],[]],[['RUS','UKR'],['RUS-1']]
  ]);
-});
-
-
-test('ARB-MIG-001 materializes the exact awarded face, the previous county hole and duplicate legacy records',async()=>{
- const topology=grid(5,2,{
-  'country:AAA':[0,1,2,5,6,7],'country:BBB':[3,4,8,9],
-  'AAA-1-1':[0,1,2],'AAA-2-1':[1],'AAA-2-2':[5,6,7],'cut:0':[5,6]
- });
- topology.atlas.seams={'cut:0':[[[2,1],[2,2]]]};
- topology.atlas.highlights={'cut:0':[[[0,1],[2,1],[0,2],[0,1]]]};
- const factions={red:['A'],blue:['B']};
- const terms=(time,claims,shape)=>({topology:'adm-v1',time,pair:['A','B'],factions,claims,affectedIds:['A','B'],
-  sequence:{duration:4,ratify:2,steps:[{at:0,title:'',text:'',marks:[{shape,kind:'award'}]}]}});
- const s=parseBattleScript('battle A vs B duration=20 viewerDynamics=1');
- const transfer=terms(2,[{region:'AAA-1-1',excludedRegions:['AAA-2-1'],from:'A',to:'B'}],'AAA-1-1');
- const first={id:'a',time:2,duration:4,kind:'switch',country:'A',fromSide:'red',toSide:'neutral',settlement:transfer};
- const recorded={...first,id:'fixed',time:0,duration:2,settlement:{time:0,pair:['A','B'],claims:[],
-  geometryRef:'sha256-recorded',borders:[[],[]],countryBorders:{}}};
- s.transitions=[first,{...structuredClone(first),id:'b'},recorded];
- s.settlement=terms(10,[{region:'AAA-2-2',from:'A',to:'B',cut:{start:[2,1],end:[2,2],inside:[1,1.5]}}],'AAA-2-2-award');
- const snapshot=structuredClone(s),codes=id=>id==='A'?'AAA':'BBB';
- const {script,settlements,claims}=await migrateTerritories(s,codes,async()=>topology);
- assert.deepEqual(s,snapshot,'the input script has not been hydrated in place');
- assert.deepEqual({settlements,claims},{settlements:3,claims:3});
- assert.deepEqual(script.transitions[0].settlement.claims[0].geometry,topology.paths(topology.boundary([0,2])));
- assert.deepEqual(script.transitions[0].settlement,script.transitions[1].settlement);
- assert.equal(script.transitions[2].settlement.geometryRef,undefined);
- assert.deepEqual(script.transitions[2].settlement.countryBorders,recorded.settlement.countryBorders);
- assert.deepEqual(script.settlement.claims[0].geometry,topology.paths(topology.boundary([5,6])));
- const shapes=script.settlement.sequence.shapes;
- const cut=Object.keys(shapes).find(key=>key.endsWith('-cut'));
- assert.deepEqual(shapes[cut],topology.atlas.seams['cut:0']);
- assert.deepEqual(shapes[cut.replace(/-cut$/,'-award')],topology.atlas.highlights['cut:0']);
- const legacy=structuredClone(s);
- await replayTerritories(legacy.transitions,legacy.settlement,codes,async()=>topology);
- assert.deepEqual(script.settlement.countryBorders,legacy.settlement.countryBorders);
- assert.deepEqual(Object.values(shapes),Object.values(legacy.settlement.sequence.shapes));
- const {code,assets}=formatBattleScriptWithAssets(script);
- assert.doesNotMatch(code,/adm-v1|AAA-[12]-|excludedRegions|parentRegion/);
- const loaded=parseBattleScript(code,{strict:true,assets,requireAssets:true});
- assert.equal(loaded.meta.inheritViewerDynamics,true);
- assert.deepEqual(loaded.settlement.claims,script.settlement.claims);
- await replayTerritories(loaded.transitions,loaded.settlement,codes,async()=>assert.fail('geometry playback queried the atlas'));
- assert.equal((await migrateTerritories(loaded,codes,()=>assert.fail('already migrated'))).settlements,0);
-});
-
-test('ARB-MIG-001 a migrated country split takes its two ownership polygons from the replay',async()=>{
- const topology=grid(3,1,{'country:AAA':[0,1],'country:BBB':[2],'AAA-1-1':[1]});
- const script=parseBattleScript('battle A vs B duration=10');
- script.transitions=[{id:'split',time:2,duration:2,kind:'split',country:'A',fromSide:'red',toSide:'red',
-  split:{id:'C',name:'C',parentCountry:'A',side:'red',regions:['AAA-1-1']},
-  settlement:{time:2,pair:['A','C'],topology:'adm-v1',affectedIds:['A','C'],claims:[]}}];
- const {script:result}=await migrateTerritories(script,id=>id==='A'?'AAA':'BBB',async()=>topology);
- const [split]=result.transitions;
- assert.equal(split.split.regions,undefined);
- assert.deepEqual({...split.settlement.countryBorders},{A:topology.paths(topology.boundary([0])),C:topology.paths(topology.boundary([1]))});
 });

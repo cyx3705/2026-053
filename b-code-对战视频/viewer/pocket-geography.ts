@@ -89,7 +89,7 @@ async function loadSources(fetcher:typeof apiFetch,historicalYear:number|null=nu
   const capitals=(hist.cities as {capital?:boolean;x:number;y:number}[]).filter(c=>c.capital).map(c=>({x:c.x,y:c.y}));
   return {coast,capitals};
  }
- const [coast,cities,europe]=await Promise.all([loadCoastIndex(fetcher),fetcher('/global-cities'),loadEuropeCities(fetcher)]);
+ const [coast,cities,europe]=await Promise.all([loadCoastIndex(fetcher),fetcher('/_engine/cities/global'),loadEuropeCities(fetcher)]);
  if(!cities.ok)throw Error('无法读取包围圈判定所需的海岸线或首都数据');
  const catalog=await cities.json();
  const capitals=(catalog.cities as {capital:boolean;lon:number;lat:number}[]).filter(c=>c.capital)

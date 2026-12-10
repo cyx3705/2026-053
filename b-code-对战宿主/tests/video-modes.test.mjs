@@ -11,7 +11,7 @@ const {outputFiles}=await build({entryPoints:[fileURLToPath(entry)],platform:'no
  define:{'import.meta.url':JSON.stringify(entry.href)}});
 const {selectVideoMode,resolveVideoInput,anchorVideoInput,readStagedProject}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64'));
 
-test('video project selection accepts legacy and registered modes and rejects unknown or ambiguous inputs',()=>{
+test('video project selection accepts battle scripts and registered modes and rejects unknown or ambiguous inputs',()=>{
  const timeline={id:'timeline',prepare:async()=>{throw Error('selection must not initialize a mode');}};
  const payload={years:[1200,1250]};
  const registry=new Map([[timeline.id,timeline]]);
@@ -59,7 +59,7 @@ test('staged projects restore their selected payload within the export folder',a
  t.after(()=>rm(dir,{force:true,recursive:true}));
  const folder='1-test',output=join(dir,folder);
  await mkdir(output);
- assert.equal(await readStagedProject(dir,folder),undefined);
+ await assert.rejects(readStagedProject(dir,folder),{code:'ENOENT'});
  const report=join(output,'render-report.json'),payload={meta:{title:'staged'}};
  const record={modeId:'battle',schemaVersion:1,payloadFile:'compiled-script.json'};
  await writeFile(report,JSON.stringify(record));await writeFile(join(output,record.payloadFile),JSON.stringify(payload));
@@ -71,10 +71,11 @@ test('staged projects restore their selected payload within the export folder',a
  await assert.rejects(readStagedProject(dir,folder),/Unknown video mode/);
 });
 
-test('battle mode stages one shared browser payload for both old scripts and explicit video projects',async t=>{
+test('battle mode stages one shared browser payload for both battle scripts and explicit video projects',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'nomos-video-mode-'));
  t.after(()=>rm(dir,{force:true,recursive:true}));
- const source='battle Austria vs Hungary duration=5 intro=0 fps=24 title=Cup\n@0 situation text=Opening duration=5';
+ await assert.rejects(selectVideoMode({}).mode.prepare(undefined,null,{}),/须提供对战剧本/);
+ const source='battle Austria vs Hungary duration=5 intro=0 fps=24 title=Cup\n@0 situation text=Opening';
  const {mode,payload}=selectVideoMode({script:source});
  const clip=await mode.prepare(payload,null);
  assert.equal(clip.title,'Cup');assert.equal(clip.duration,5);assert.equal(clip.fps,24);

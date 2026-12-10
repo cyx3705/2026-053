@@ -101,8 +101,7 @@ export function semanticSettlement(s:Settlement,packMarks=false){
  return {...rest,topology:'adm-v1' as const,affectedIds,...(timing?{sequence:timing}:{})};
 }
 
-/** Historical ADM settlements can be rebuilt from their terms. Keep legacy
- * inline boundaries, which may be the only record of their geometry. */
+/** Compact semantic settlements for replay and retain materialized settlement geometry. */
 export function arbitrationScript(script:BattleScript):BattleScript{
  const compact=(s:Settlement):Settlement=>s.topology?{...s,affectedIds:s.affectedIds??Object.keys(s.countryBorders??{}),
   borders:[[],[]],countryBorders:undefined,sequence:s.sequence&&{...s.sequence,shapes:{}}}:s;
@@ -114,20 +113,6 @@ export function arbitrationScript(script:BattleScript):BattleScript{
 export function applyCurrentBattleRules(script:BattleScript,viewerSurgeKm?:number){
  script.meta.thermalDamping=2;
  if(viewerSurgeKm!==undefined)script.initialDynamics.surgeKm=viewerSurgeKm;
- // Whole-country surrender and white peace are fully specified by their terms.
- // Replaying their archived world outlines would restore obsolete national borders.
- function useCurrentBorders(s:Settlement|undefined){
-  if(!s||s.topology||!s.countryBorders||s.claims.length||!s.subject||
-    !(s.annex||s.exitReason==='peace'))return;
-  const ids=Object.keys(s.countryBorders);
-  if(!ids.length||s.sequence?.steps.some(step=>step.marks.some(mark=>!ids.includes(mark.shape))))return;
-  s.topology='adm-v1';s.affectedIds=ids;
-  delete s.geometryRef;delete s.countryBorders;
-  s.borders=[[],[]];
-  if(s.sequence)s.sequence={...s.sequence,shapes:{}};
- }
- for(const tr of script.transitions??[])if(!tr.split&&!tr.merge)useCurrentBorders(tr.settlement);
- useCurrentBorders(script.settlement);
  return script;
 }
 
@@ -309,8 +294,8 @@ export function scriptFactions(meta:Pick<BattleMeta,'pair'|'factions'|'scenario'
   return{red:[...meta.factions.red],blue:[...meta.factions.blue]};
  }
  if(meta.pair?.length===2)return{red:[meta.pair[0]],blue:[meta.pair[1]]};
- if(meta.scenario==='peacetime'||meta.scenario==='peacetime-v1'||(meta.factions&&!meta.factions.red?.length&&!meta.factions.blue?.length&&!meta.pair?.length))return{red:[],blue:[]};
- return{red:['Austria'],blue:['Hungary']};
+ return{red:[],blue:[]};
+
 }
 
 export interface BattleOrderEntry {
@@ -758,7 +743,7 @@ export interface BattleTelemetry {
 export function createEmptyBattleScript(meta:Partial<BattleMeta>&{pair?:[string,string];factions?:WarFactions;scenario?:string;names?:[string,string];title?:string},dynamics?:Partial<BattleDynamicsParams>):BattleScript{
  const factions=meta.factions?.red?.length&&meta.factions?.blue?.length?{red:[...meta.factions.red],blue:[...meta.factions.blue]}:undefined;
  const pair:[string,string]|undefined=factions?[factions.red[0],factions.blue[0]]:meta.pair;
- const title=meta.title||(meta.names?`${meta.names[0]} VS ${meta.names[1]}`:factions?(factions.red.length===1&&factions.blue.length===1?`${factions.red[0]} VS ${factions.blue[0]}`:`${factions.red.join('·')} VS ${factions.blue.join('·')}`):pair?`${pair[0]} VS ${pair[1]}`:meta.scenario==='peacetime'?'战前态势':'奥地利 VS 匈牙利');
+ const title=meta.title||(meta.names?`${meta.names[0]} VS ${meta.names[1]}`:factions?(factions.red.length===1&&factions.blue.length===1?`${factions.red[0]} VS ${factions.blue[0]}`:`${factions.red.join('·')} VS ${factions.blue.join('·')}`):pair?`${pair[0]} VS ${pair[1]}`:meta.scenario==='peacetime'?'战前态势':'战局');
  return{
   version:1,
   meta:{
@@ -922,7 +907,7 @@ export function formatBattleScript(script:BattleScript,options?:{externalizeAsse
   ?`battle ${JSON.stringify(m.factions!.red)} vs ${JSON.stringify(m.factions!.blue)}`
   :m.pair
    ?`battle ${JSON.stringify(m.pair[0])} vs ${JSON.stringify(m.pair[1])}`
-   :`battle scenario=${JSON.stringify(m.scenario||'austria-hungary')}`;
+   :`battle scenario=${JSON.stringify(m.scenario)}`;
  const headArgs=[head,`title=${JSON.stringify(m.title)}`,`seed=${m.seed}`,`duration=${fmtTime(m.duration)}`,`fps=${m.fps}`,`size=${m.resolution[0]}x${m.resolution[1]}`,`intro=${m.includeIntro?1:0}`];
  if(m.trafficRevision)headArgs.push(`traffic=${JSON.stringify(m.trafficRevision)}`);
  if(m.landscapeModel===1)headArgs.push('landscape=1');
@@ -1026,8 +1011,7 @@ const eventSide=oneOf('red','blue','neutral');
 const chronicleKind=oneOf('war_decl','treaty','split','annex','switch','custom');
 const isMarkerKind=oneOf(...BATTLE_MAP_MARKER_KINDS);
 type ScriptFieldRules=Record<string,(value:unknown)=>boolean>;
-// Legacy `tug` / `tugDensity` fields remain accepted and ignored for backwards compatibility with existing scripts.
-const dynamicsFields={field:inRange(0,2.5),temp:inRange(0,5),tempMin:inRange(0,5),surgeKm:inRange(0,101),tug:inRange(0,3)};
+const dynamicsFields={field:inRange(0,2.5),temp:inRange(0,5),tempMin:inRange(0,5),surgeKm:inRange(0,101)};
 const commonOrderFields={actor:isText,duration:positive,sector:positive,caption:isText};
 const vectorOrderFields={...commonOrderFields,side:oneOf('red','blue'),pressure:nonnegative};
 const pointOrderFields={...commonOrderFields,side:oneOf('red','blue'),point:isPoint,pressure:inRange(0,100)};
@@ -1038,12 +1022,12 @@ function isPressureBatch(value:unknown){
 }
 const exportSize=(value:unknown)=>typeof value==='string'&&/^\d+x\d+$/.test(value)&&value.split('x').map(Number).every(n=>n>=16&&n<=4096&&n%2===0);
 const validFps=(value:unknown)=>Number.isInteger(value)&&inRange(1,120)(value);
+const isCurrentScenario=oneOf('peacetime','showcase');
 const isOrderKind=oneOf('pressure','encircle','attack','defend','multi_attack','front_advance','pincer','spearhead','fortify');
 const scriptFieldRules:Record<string,ScriptFieldRules>={
- battle:{scenario:isText,title:isText,seed:Number.isInteger,duration:positive,fps:validFps,size:exportSize,intro:isIntroFlag,traffic:isTrafficRevision,landscape:(v:unknown)=>v===1,thermalDamping:isThermalDamping,historicalYear:(v:unknown)=>Number.isInteger(v)&&(v as number)>=0&&(v as number)<=2000,viewerDynamics:isIntroFlag},
+ battle:{scenario:isCurrentScenario,title:isText,seed:Number.isInteger,duration:positive,fps:validFps,size:exportSize,intro:isIntroFlag,traffic:isTrafficRevision,landscape:(v:unknown)=>v===1,thermalDamping:isThermalDamping,historicalYear:(v:unknown)=>Number.isInteger(v)&&(v as number)>=0&&(v as number)<=2000,viewerDynamics:isIntroFlag},
  param:dynamicsFields,
- // Accept the legacy duration field when reading old text scripts.
- situation:{id:isText,title:isText,text:isText,duration:positive,marker:isMarkerKind,point:isPoint,to:isPoint,side:eventSide,countries:isTextList,order:isText,scale:positive,angle:Number.isFinite,curvature:inRange(-1.5,1.5)},
+ situation:{id:isText,title:isText,text:isText,marker:isMarkerKind,point:isPoint,to:isPoint,side:eventSide,countries:isTextList,order:isText,scale:positive,angle:Number.isFinite,curvature:inRange(-1.5,1.5)},
  camera:{mode:oneOf('auto','overview','focus','theater'),center:isPoint,scale:positive},
  pressure:{...pointOrderFields,id:isText,target:isPoint,cityPush:value=>value===1,cityWaypoints:isCityWaypointList,untilTarget:value=>value===1,guaranteed:value=>value===1,orders:isPressureBatch},
  encircle:{...pointOrderFields,id:isText,target:isPoint,untilTarget:value=>value===1},
@@ -1064,36 +1048,31 @@ function scriptLineError(line:number,message:string):never{
  throw Error(`Line ${line}: ${message}`);
 }
 
-function readScriptValue(raw:string,line?:number){
- if(line===undefined)return parseValue(raw);
+function readScriptValue(raw:string,line:number){
  try{return parseValue(raw);}
  catch {return scriptLineError(line,'Invalid quoted string or array');}
 }
 
-function readDirectiveJson<T>(raw:string,read:(value:unknown)=>T,line?:number):T{
+function readDirectiveJson<T>(raw:string,read:(value:unknown)=>T,line:number):T{
  try{return read(JSON.parse(raw));}
  catch(error){
-  if(line===undefined)throw error;
   return scriptLineError(line,error instanceof Error?error.message:String(error));
  }
 }
 
-function parseKVs(tokens:string[],kind:string,line?:number):Record<string,any>{
+function parseKVs(tokens:string[],kind:string,line:number):Record<string,any>{
  const out:Record<string,any>=Object.create(null);
  const rules=Object.hasOwn(scriptFieldRules,kind)?scriptFieldRules[kind]:undefined;
  for(const tok of tokens){
   const eq=tok.indexOf('=');
-  if(eq<=0){
-   if(line!==undefined)scriptLineError(line,`Expected field=value in ${kind}`);
-   continue;
-  }
+  if(eq<=0)scriptLineError(line,`Expected field=value in ${kind}`);
   const key=tok.slice(0,eq);
-  if(line!==undefined&&rules){
+  if(rules){
    if(!Object.hasOwn(rules,key))scriptLineError(line,`Unknown field ${key} in ${kind}`);
    if(Object.hasOwn(out,key))scriptLineError(line,`Duplicate field ${key} in ${kind}`);
   }
   const value=readScriptValue(tok.slice(eq+1),line);
-  if(line!==undefined&&rules&&!rules[key](value)){
+  if(rules&&!rules[key](value)){
    const hint=rules[key]===isPoint?' (expected [x,y] numeric coordinates)':'';
    scriptLineError(line,`Invalid value for ${key} in ${kind}${hint}`);
   }
@@ -1111,7 +1090,7 @@ export function sortBattleScript(script:BattleScript):BattleScript{
  if(script.settlement)minEnd=Math.max(minEnd,settlementEnd(script.settlement));
  if(script.settlement)script.meta.duration=Math.max(minEnd,settlementEnd(script.settlement));
  else if(minEnd>script.meta.duration)script.meta.duration=minEnd;
- script.orders=script.orders.filter(order=>!isUnaffiliatedArrowOrder(order)).sort((a,b)=>a.time-b.time);
+ script.orders=script.orders.sort((a,b)=>a.time-b.time);
  script.dynamicsChanges.sort((a,b)=>a.time-b.time);
  script.situations.sort((a,b)=>a.time!==b.time?a.time-b.time:a.id.localeCompare(b.id));
  if(script.chronicles?.length)script.chronicles.sort((a,b)=>a.time!==b.time?a.time-b.time:a.id.localeCompare(b.id));
@@ -1154,15 +1133,14 @@ function normalizeMusicCue(raw:any,fallbackId:string):BattleMusicCue{
 }
 
 export function normalizeBattleScript(raw:any,assets?:Record<string,SettlementGeometryAsset>,requireAssets=false):BattleScript{
- if(!raw||raw.version!==1||!raw.meta)throw Error('Invalid battle script JSON (expected version=1)');
+ checkScriptJson(raw);
  const script=createEmptyBattleScript({...raw.meta,includeIntro:introEnabled(raw.meta.includeIntro)},raw.initialDynamics);
  if(raw.settlement)script.settlement=readSettlement(raw.settlement,assets,requireAssets);
  if(Array.isArray(raw.orders))script.orders=raw.orders.map((o:any,idx:number)=>({...o,id:o.id||`ord-${idx+1}`}));
  if(Array.isArray(raw.dynamicsChanges))script.dynamicsChanges=raw.dynamicsChanges
-  .map((d:any,idx:number)=>{const{tugDensity:_ignored,...rest}=d||{};return{...rest,id:d?.id||`dyn-${idx+1}`};})
+  .map((d:any,idx:number)=>({...d,id:d?.id||`dyn-${idx+1}`}))
   .filter((d:any)=>d.fieldStrength!==undefined||d.temperature!==undefined||d.temperatureMin!==undefined||d.surgeKm!==undefined);
- if(Array.isArray(raw.situations))script.situations=raw.situations.map((s:any,idx:number)=>{
-  const {duration:_legacyDuration,...entry}=s;
+ if(Array.isArray(raw.situations))script.situations=raw.situations.map((entry:any,idx:number)=>{
   return {
    ...entry,
    id:entry.id||`sit-${idx+1}`,
@@ -1201,6 +1179,8 @@ function checkScriptJson(raw:any){
  if(raw?.version!==1||!raw.meta||typeof raw.meta!=='object'||Array.isArray(raw.meta))throw Error('Invalid battle script JSON (expected version=1 and meta object)');
  checkJsonFields(raw,['version','meta','initialDynamics','settlement',...jsonTracks]);
  const {meta}=raw;
+ if(meta.scenario!==undefined&&!isCurrentScenario(meta.scenario))throw Error('Invalid JSON field meta.scenario');
+ if(!meta.scenario&&!meta.pair&&!meta.factions)throw Error('Provide battle factions or a scenario');
  checkJsonFields(meta,['pair','factions','names','scenario','title','seed','duration','fps','resolution','includeIntro','view','trafficRevision','landscapeModel','thermalDamping','historicalYear','inheritViewerDynamics'],'meta.');
  for(const [key,rule] of Object.entries({
   duration:positive,fps:validFps,seed:Number.isInteger,includeIntro:isIntroFlag,
@@ -1219,7 +1199,7 @@ function checkScriptJson(raw:any){
   }
  }
  if(raw.initialDynamics!==undefined){
-  const rules={fieldStrength:dynamicsFields.field,temperature:dynamicsFields.temp,temperatureMin:dynamicsFields.tempMin,surgeKm:dynamicsFields.surgeKm,tugDensity:dynamicsFields.tug};
+  const rules={fieldStrength:dynamicsFields.field,temperature:dynamicsFields.temp,temperatureMin:dynamicsFields.tempMin,surgeKm:dynamicsFields.surgeKm};
   if(!raw.initialDynamics||typeof raw.initialDynamics!=='object'||Array.isArray(raw.initialDynamics))throw Error('Invalid JSON field initialDynamics');
   checkJsonFields(raw.initialDynamics,Object.keys(rules),'initialDynamics.');
   for(const [key,rule] of Object.entries(rules)){
@@ -1236,12 +1216,15 @@ function checkScriptJson(raw:any){
    if(item.duration!==undefined&&!positive(item.duration))throw Error(`Invalid JSON field ${field}.duration`);
    if(track==='orders'){
     if(!isOrderKind(item.kind))throw Error(`Unknown JSON order kind in ${field}`);
+    if(isUnaffiliatedArrowOrder(item))throw Error(`Expected side or actor in ${field}`);
     if((item.kind==='pressure'||item.kind==='encircle')&&!isPoint(item.point))throw Error(`Missing or invalid JSON field ${field}.point`);
     if(item.cityWaypoints!==undefined&&(item.kind!=='pressure'||item.cityPush!==true||!isPoint(item.target)||!isCityWaypointList(item.cityWaypoints)))throw Error(`Invalid JSON field ${field}.cityWaypoints`);
     if((item.kind==='attack'||item.kind==='defend')&&(!isPoint(item.from)||!isPoint(item.to)))throw Error(`Missing or invalid JSON endpoints in ${field}`);
     if(item.kind==='front_advance'&&!isPath(item.targetPolyline))throw Error(`Missing or invalid JSON field ${field}.targetPolyline`);
    }
+   if(track==='dynamicsChanges')checkJsonFields(item,['id','time','fieldStrength','temperature','temperatureMin','surgeKm'],field+'.');
    if(track==='situations'){
+    checkJsonFields(item,['id','time','title','text','marker','point','to','side','countries','orderId','scale','angle','curvature'],field+'.');
     if(!isText(item.text)&&!isText(item.title))throw Error(`Invalid JSON field ${field}.title`);
     if(item.marker!==undefined&&!isMarkerKind(item.marker))throw Error(`Invalid JSON field ${field}.marker`);
    }
@@ -1258,36 +1241,35 @@ function checkScriptJson(raw:any){
  }
 }
 
-export function parseBattleScript(source:string,options?:{strict?:boolean;requireAssets?:boolean;assets?:Record<string,SettlementGeometryAsset>}):BattleScript{
+export function parseBattleScript(source:string,options?:{requireAssets?:boolean;assets?:Record<string,SettlementGeometryAsset>}):BattleScript{
  const trimmed=source.trim();
  if(trimmed.startsWith('{')){
   const raw=JSON.parse(trimmed);
-  if(options?.strict)checkScriptJson(raw);
   return normalizeBattleScript(raw,options?.assets,options?.requireAssets);
  }
  const lines=source.split(/\r?\n/);
  let script:BattleScript|null=null;
  let seq=0;
  let hasHeader=false;
- const ensure=()=>script||(script=createEmptyBattleScript({scenario:'austria-hungary'}));
+
  for(let lineNo=0;lineNo<lines.length;lineNo++){
   const line=lines[lineNo].trim();
   if(!line||line.startsWith('#'))continue;
-  const strictLine=options?.strict?lineNo+1:undefined;
-  if(strictLine!==undefined&&!hasHeader&&!/^battle(?:\s|$)/.test(line))scriptLineError(strictLine,'Expected battle header first');
+  const sourceLine=lineNo+1;
+  if(!hasHeader&&!/^battle(?:\s|$)/.test(line))scriptLineError(sourceLine,'Expected battle header first');
   if(line.startsWith('settlement ')){
-   const s=ensure();
-   if(strictLine!==undefined&&s.settlement)scriptLineError(strictLine,'Duplicate settlement');
-   s.settlement=readDirectiveJson(line.slice(11),v=>readSettlement(v,options?.assets,options?.requireAssets),strictLine);
+   const s=script!;
+   if(s.settlement)scriptLineError(sourceLine,'Duplicate settlement');
+   s.settlement=readDirectiveJson(line.slice(11),v=>readSettlement(v,options?.assets,options?.requireAssets),sourceLine);
    continue;
   }
   const trMatch=/^@(-?\d+(?:\.\d+)?)\s+transition\s+(\{.*\})$/.exec(line);
   if(trMatch){
-   const s=ensure();
+   const s=script!;
    s.transitions??=[];
-   const transition=readDirectiveJson(trMatch[2],v=>readTransition(v,options?.assets,options?.requireAssets),strictLine);
-   if(strictLine!==undefined&&Number(trMatch[1])!==transition.time&&Number(trMatch[1])!==Number(fmtTime(transition.time))){
-    scriptLineError(strictLine,'Transition timestamp does not match its time');
+   const transition=readDirectiveJson(trMatch[2],v=>readTransition(v,options?.assets,options?.requireAssets),sourceLine);
+   if(Number(trMatch[1])!==transition.time&&Number(trMatch[1])!==Number(fmtTime(transition.time))){
+    scriptLineError(sourceLine,'Transition timestamp does not match its time');
    }
    s.transitions.push(transition);
    continue;
@@ -1296,22 +1278,18 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
   if(!tokens.length)continue;
   const head=tokens[0];
   if(head==='battle'){
-   if(strictLine!==undefined&&hasHeader)scriptLineError(strictLine,'Duplicate battle header');
+   if(hasHeader)scriptLineError(sourceLine,'Duplicate battle header');
    hasHeader=true;
    let idx=1;
    let pair:[string,string]|undefined;
    let factions:WarFactions|undefined;
    if(tokens[2]==='vs'&&tokens[1]&&tokens[3]){
-    const left=readScriptValue(tokens[1],strictLine),right=readScriptValue(tokens[3],strictLine);
-    if(strictLine!==undefined){
-     const red=Array.isArray(left)?left:[left],blue=Array.isArray(right)?right:[right];
-     if(!isTextList(red)||!isTextList(blue)||new Set([...red,...blue]).size!==red.length+blue.length){
-      scriptLineError(strictLine,'Expected two nonempty, disjoint sides');
-     }
+    const left=readScriptValue(tokens[1],sourceLine),right=readScriptValue(tokens[3],sourceLine);
+    const red=Array.isArray(left)?left:[left],blue=Array.isArray(right)?right:[right];
+    if(!isTextList(red)||!isTextList(blue)||new Set([...red,...blue]).size!==red.length+blue.length){
+     scriptLineError(sourceLine,'Expected two nonempty, disjoint sides');
     }
     if(Array.isArray(left)||Array.isArray(right)){
-     const red=(Array.isArray(left)?left:[left]).map(String);
-     const blue=(Array.isArray(right)?right:[right]).map(String);
      factions={red,blue};
      pair=[red[0],blue[0]];
     }else{
@@ -1319,12 +1297,13 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
     }
     idx=4;
    }
-   const kv=parseKVs(tokens.slice(idx),'battle',strictLine);
-   if(strictLine!==undefined&&idx===4&&kv.scenario!==undefined)scriptLineError(strictLine,'Use a country pair or a scenario');
+   const kv=parseKVs(tokens.slice(idx),'battle',sourceLine);
+   if(idx===4&&kv.scenario!==undefined)scriptLineError(sourceLine,'Use a country pair or a scenario');
+   if(idx===1&&kv.scenario===undefined)scriptLineError(sourceLine,'Provide battle factions or a scenario');
    const sizeStr=typeof kv.size==='string'?kv.size:'2560x1440';
    const [rw,rh]=sizeStr.split('x').map(Number);
    script=createEmptyBattleScript({
-    ...(factions?{factions}:pair?{pair}:{scenario:String(kv.scenario||'austria-hungary')}),
+    ...(factions?{factions}:pair?{pair}:{scenario:String(kv.scenario)}),
     ...(kv.title?{title:String(kv.title)}:{}),
     seed:Number.isFinite(kv.seed)?kv.seed:47,
     duration:Number.isFinite(kv.duration)?kv.duration:120,
@@ -1340,7 +1319,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
    continue;
   }
   if(head==='param'){
-   const s=ensure(),kv=parseKVs(tokens.slice(1),'param',strictLine);
+   const s=script!,kv=parseKVs(tokens.slice(1),'param',sourceLine);
    if(kv.field!==undefined)s.initialDynamics.fieldStrength=clampNum(kv.field,0,2.5,1);
    if(kv.surgeKm!==undefined)s.initialDynamics.surgeKm=clampNum(kv.surgeKm,0,101,101);
    if(kv.tempMin!==undefined)s.initialDynamics.temperatureMin=clampNum(kv.tempMin,0,5,0);
@@ -1349,12 +1328,13 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
   }
   if(!head.startsWith('@'))throw Error(`Line ${lineNo+1}: expected @<time>, battle, or param`);
   const time=Number(head.slice(1));
-  if(!Number.isFinite(time)||time<0||(strictLine!==undefined&&head.length===1))throw Error(`Line ${lineNo+1}: invalid timestamp ${head}`);
+  if(!Number.isFinite(time)||time<0||head.length===1)throw Error(`Line ${lineNo+1}: invalid timestamp ${head}`);
   const op=tokens[1];
   const isShorthandSilence=op==='music'&&tokens[2]==='silence';
-  const kv=parseKVs(tokens.slice(isShorthandSilence?3:2),op,strictLine);
+  const kv=parseKVs(tokens.slice(isShorthandSilence?3:2),op,sourceLine);
   const affiliation={...(kv.actor?{actor:String(kv.actor)}:{}),...(kv.side==='red'||kv.side==='blue'?{side:kv.side as 'red'|'blue'}:{})};
-  const s=ensure();
+  if(isOrderKind(op)&&isUnaffiliatedArrowOrder({kind:op as BattleOrderKind,...affiliation}))scriptLineError(sourceLine,`${op} requires side or actor`);
+  const s=script!;
   seq++;
   if(op==='param'){
    if(kv.field!==undefined||kv.temp!==undefined||kv.tempMin!==undefined||kv.surgeKm!==undefined){
@@ -1367,7 +1347,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
     });
    }
   }else if(op==='situation'){
-   if(strictLine!==undefined&&kv.text===undefined&&kv.title===undefined)scriptLineError(strictLine,'situation requires title or text');
+   if(kv.text===undefined&&kv.title===undefined)scriptLineError(sourceLine,'situation requires title or text');
    const side=kv.side==='red'||kv.side==='blue'||kv.side==='neutral'?kv.side:undefined;
    const validMarker=BATTLE_MAP_MARKER_KINDS.includes(kv.marker)?kv.marker as BattleMapMarkerKind:undefined;
    s.situations.push({
@@ -1429,7 +1409,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
     ...(kv.caption?{caption:String(kv.caption)}:{})
    });
   }else if(op==='multi_attack'){
-   if(strictLine!==undefined&&!kv.vectors&&!(kv.origins&&kv.target))scriptLineError(strictLine,'multi_attack requires vectors or origins+target');
+   if(!kv.vectors&&!(kv.origins&&kv.target))scriptLineError(sourceLine,'multi_attack requires vectors or origins+target');
    s.orders.push({
     id:`ord-${seq}`,time,kind:'multi_attack',
     ...affiliation,
@@ -1482,7 +1462,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
     ...(kv.freeze?{freeze:true}:{})
    });
   }else if(op==='pincer'){
-   if(strictLine!==undefined&&!kv.vectors&&!(kv.origins&&kv.target)&&!(kv.from&&kv.to))scriptLineError(strictLine,'pincer requires vectors, origins+target or from+to');
+   if(!kv.vectors&&!(kv.origins&&kv.target)&&!(kv.from&&kv.to))scriptLineError(sourceLine,'pincer requires vectors, origins+target or from+to');
    s.orders.push({
     id:`ord-${seq}`,time,kind:'pincer',
     ...affiliation,
@@ -1521,8 +1501,8 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
    throw Error(`Line ${lineNo+1}: unknown directive ${op}`);
   }
  }
- if(options?.strict&&!hasHeader)scriptLineError(1,'Expected battle header');
- return sortBattleScript(ensure());
+ if(!hasHeader)scriptLineError(1,'Expected battle header');
+ return sortBattleScript(script!);
 }
 
 export interface TimelineClockState {

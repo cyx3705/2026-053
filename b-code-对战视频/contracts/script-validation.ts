@@ -72,7 +72,7 @@ export function validateBattleScript(source:string):ScriptValidation{
  const firstLine=Math.max(1,source.split(/\r?\n/).findIndex(line=>line.trim()&&!line.trimStart().startsWith('#'))+1);
  let script:BattleScript;
  try{
-  script=parseBattleScript(source,{strict:true});
+  script=parseBattleScript(source);
  }catch(error){
   return {ok:false,errors:[diagnostic(error,firstLine)],warnings:[]};
  }

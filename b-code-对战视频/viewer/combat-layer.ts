@@ -158,7 +158,7 @@ export interface RecordHost{
   this.exportButton.dataset.battleTool='export';liveButton.dataset.battleTool='live';
   transport.append(playbackActions);
   for(const key of ['frontSpeed'] as const){const widget=controlWidget(controls.find(c=>c.key===key)!,value=>void this.execute({kind:'setting',key,value} as PanelCommand).catch(e=>{this.error=e.message;this.update();}));this.widgets.push({key,widget});widget.element.dataset.battleTool=key;transport.append(widget.element);}
-  this.timeline=controlWidget({key:'boundaryYear',label:'交战时间（秒）',kind:'range',min:0,max:0,step:.1},value=>{
+  this.timeline=controlWidget({key:'battleTime',label:'交战时间（秒）',kind:'range',min:0,max:0,step:.1},value=>{
    this.queuedTime=Number(value);
    if(!this.seeking&&!this.seekTimer)this.seekTimer=setTimeout(()=>void this.applyTimelineSeek(),80);
   });
@@ -664,7 +664,7 @@ export interface RecordHost{
    this.timeline.sync(time,!available||this.busy||this.saving||!!this.recordHost?.arbitrationFrozen?.(),end);
   }
   this.scenarioLoadBtn.disabled=this.modePreparing||this.busy||this.saving||this.loadingScenario||frozen;
-  const fractalDisabled=this.busy||this.saving||!s.gpu||s.settings.dataset!=='europe';
+  const fractalDisabled=this.busy||this.saving||!s.gpu;
   for(const {key,widget} of this.fractalWidgets)widget.sync(s.settings[key],fractalDisabled);
   this.recordButton.disabled=this.modePreparing||this.busy||this.saving||frozen;
   this.onToolsChanged?.();
@@ -702,7 +702,7 @@ export interface RecordHost{
   if(!blocking)this.detailAbort=ctrl;
   this.detailReqKey=key;
   const task=(async()=>{
-   const r=await apiFetch(`/combat-countries-detail?x0=${x0.toFixed(1)}&y0=${y0.toFixed(1)}&x1=${x1.toFixed(1)}&y1=${y1.toFixed(1)}${state.exportMode?'&export=1':''}`,{signal:ctrl.signal});
+   const r=await apiFetch(`/_engine/regions/detail?x0=${x0.toFixed(1)}&y0=${y0.toFixed(1)}&x1=${x1.toFixed(1)}&y1=${y1.toFixed(1)}${state.exportMode?'&export=1':''}`,{signal:ctrl.signal});
    if(!r.ok)return;
    let packed:PackedCountries;
    if(typeof Worker==='undefined')packed=(await import('../../../2026-052-NomosCore/b-code-图引擎/src/country-assets.js')).packCountryBatches((await r.json()).countries||[]);

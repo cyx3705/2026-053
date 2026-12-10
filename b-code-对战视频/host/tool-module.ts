@@ -96,7 +96,7 @@ export interface BattleToolContext extends ToolContext {
  readonly director:NomosDirector;
  hostUrl():Promise<string>;
 }
-const bindings:ToolBinding[]=[...schemas,{name:'nomos_arbitrate' as const,description:'旧版仲裁会话入口',listed:false as const,inputSchema:{type:'object'}}]
+const bindings:ToolBinding[]=schemas
  .map(schema=>({...schema,async run(args,context){
   if(schema.name==='nomos_validate_script'){
    const {validateScriptTool}=await import('./script-input.js');

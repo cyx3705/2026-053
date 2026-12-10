@@ -5,7 +5,7 @@ import type { Bounds, Camera, MapState } from '../../b-code-对战视频/contrac
 import { element, params } from '../../../2026-052-NomosCore/b-code-图引擎/src/dom.js';
 import { createPanelShell } from './panel-shell.js';
 import {createViewerPreferenceWriter,PERSISTED_VIEWER_KEYS,readViewerPreferences} from './viewer-preferences.js';
-import { MAP_OVERLAY_KEYS, TERRAIN_DETAIL_KEYS, VIEWER_ACTIONS, economyOverlaySetting, viewerHistoricalSettings, waterOverlaySetting } from '../contracts/panel.js';
+import { MAP_OVERLAY_KEYS, TERRAIN_DETAIL_KEYS, VIEWER_ACTIONS, viewerHistoricalSettings } from '../contracts/panel.js';
 import {currentTrafficRevision} from '../../b-code-对战视频/viewer/front-field.js';
 import type { PanelCommand, ViewerSettings, ViewerSnapshot } from '../contracts/panel.js';
 import {settlementFrame} from '../../b-code-对战视频/viewer/settlement-map.js';
@@ -29,7 +29,6 @@ import { installInputController } from '../../../2026-052-NomosCore/b-code-图�
 import {createViewerModeRegistry} from './video-modes.js';
 import {createHostMap} from '../../../2026-052-NomosCore/b-code-底座服务/contracts/host-map.js';
 import type {VideoHost} from '../contracts/video-mode.js';
-import type {RenderAPI} from '../contracts/index.js';
 type BattleCode = typeof import('../../b-code-对战视频/viewer/entry.js');
 
 const calendarYearStart=(year:number)=>String(year).padStart(4,'0')+'-01-01';
@@ -50,8 +49,6 @@ const text = new Proxy<Record<string,string>>({}, {
   return true;
  }
 });
-let phaseProbe: ViewerSnapshot['phaseProbe'] = null;
-let partition: ViewerSnapshot['partition'] = [];
 const searchParams = new URLSearchParams(location.search);
 const renderMode = searchParams.has('render');
 const stillRender = renderMode && searchParams.get('still') === '1';
@@ -110,7 +107,7 @@ const globe = new GlobeCamera();
 const eventGlobe = new GlobeCamera();
 const eyeAdaptation = new GlobeEyeAdaptation();
 const solarGaze = new SolarGaze();
-const camera = { x: 0, y: 0, scale: 2 }, state: MapState = { width: 1, height: 1, seed: 47, landscapeSeed: 47, dataset: 'europe', region: 'europe', projection: 'globe', globeLighting: 'studio', globeAtmosphere: true, globePitch: 16, sunLon: 22, globe, displayQuality: 1, borders: true, regionTimeline: false, regionYear: 2000, regionFill: true, waterOverlay: true, contourDetail: true, terrainFractal: true, crossSamples: true, bendScale: 7, bendStrength: 1, fractalIntensity: 1, sourceStrength: .6, frontGlowStyle: '3', situationBoxStyle: '1', experimentActive: false, combatActive: false, combatVisible: false, arrows: false, cities: true, heightOverlay: false, landscapeOverlay: false, economyOverlay: false, frontfieldOverlay: false, trafficOverlay: false, boundaryYear: 1900, boundaryScale: 1400, layer: 'background', phaseShift: 0, grid: false, roi: false, detail: 0, drag: null, frame: null, revision: 0, pending: false, error: null, renderMs: 0 };
+const camera = { x: 0, y: 0, scale: 2 }, state: MapState = { width: 1, height: 1, seed: 47, landscapeSeed: 47, dataset: 'europe', region: 'europe', projection: 'globe', globeLighting: 'studio', globeAtmosphere: true, globePitch: 16, sunLon: 22, globe, displayQuality: 1, borders: true, regionTimeline: false, regionYear: 2000, regionFill: true, waterOverlay: true, contourDetail: true, terrainFractal: true, crossSamples: true, bendScale: 7, bendStrength: 1, fractalIntensity: 1, sourceStrength: .6, frontGlowStyle: '3', situationBoxStyle: '1', combatActive: false, combatVisible: false, arrows: false, cities: true, heightOverlay: false, landscapeOverlay: false, economyOverlay: false, frontfieldOverlay: false, trafficOverlay: false, boundaryYear: 1900, boundaryScale: 1400, layer: 'background', phaseShift: 0, grid: false, roi: false, detail: 0, drag: null, frame: null, revision: 0, pending: false, error: null, renderMs: 0 };
 let historicalRegionsCatalog:{available:boolean;minYear:number;maxYear:number;changeDates:string[]}={available:false,minYear:0,maxYear:2000,changeDates:[]};
 let historicalCitiesAvailable=false;
 let historicalReady=Promise.resolve(),historicalSeek=Promise.resolve();
@@ -514,15 +511,7 @@ async function drawMapFrame(now:number){
   if(gpu.error)showStartupError(gpu.error);
   return;
  }
- if(!renderMode&&markerDemo.active&&markerDemo.ready){
-  if(markerDemo.playing){
-   const dt=markerDemo.lastTick!==null?Math.min(.1,Math.max(0,(now-markerDemo.lastTick)/1000)):0;
-   markerDemo.lastTick=now;
-   markerDemo.time=(markerDemo.time+dt*markerDemo.speed)%markerDemo.duration;
-   markerDemo.syncUi?.();
-  }else markerDemo.lastTick=null;
- }
- const battleTime=frontline?.time??0,demoTime=markerDemo.time;
+ const battleTime=frontline?.time??0;
  const showBattleEvents=state.dataset==='europe'&&state.combatVisible&&frontline?.scene&&(state.combatActive||!!frontline.scene.settlement||!!frontline.scene.showcase||!!frontline.scene.peacetime);
  const anchorForCountry=(id:string)=>battleCode.resolveCountryAnchorInAssets(combatLayer.data,cities.data?.cities||[],id);
  const chronicleEvents=showBattleEvents?frontline.getChronicleEvents(combatLayer.data?.aliases):[];
@@ -530,11 +519,7 @@ async function drawMapFrame(now:number){
  let markerPlayback:import('../../b-code-对战视频/viewer/event-camera.js').MarkerPlayback|undefined;
  let eventPose:Camera|undefined,moving=false,animatingMarkers=false;
  if(!renderMode&&!state.exportMode){
-  if(markerDemo.ready&&markerDemo.follow){
-   const {timeline,base}=markerDemo.follow;
-   eventPose=timeline.poseAt(markerDemo.events,demoTime,base,viewport);
-   moving=markerDemo.playing&&eventPose!==base;
-  }else if(showBattleEvents&&liveEventCamera){
+  if(showBattleEvents&&liveEventCamera){
    if(!frontline.remote&&eventCameraScene!==frontline.scene)liveEventCamera.reset();
    eventCameraScene=frontline.scene;
    const shot=liveEventCamera.sample(chronicleEvents,battleTime,now,camera,viewport);
@@ -761,22 +746,12 @@ async function drawMapFrame(now:number){
       }),
      });
    }
-   if(!renderMode&&markerDemo.ready){
-    const playback=markerDemo.follow?.timeline.markerPlaybackAt(markerDemo.events,demoTime);
-    battleCode.drawUnifiedEvents(ctx,frameCamera,frameState,demoTime,markerDemo.events,{
-     markerPlayback:playback,
-     layout:{...(markerDemo.follow?{}:{sceneBounds:[-300000,4900000,2500000,7050000]}),worldCities:state.cities?battleCode.collectWorldCities(cities):undefined},
-     introTime:INTRO_DURATION,
-     introDuration:INTRO_DURATION,
-     rw:w,
-     rh:h
-    });
-   }
   },
  });
  if(mapUnderlay&&!underlay)mapUnderlay.canvas.style.display='none';
  if(!state.exportMode&&cornerHud){
-  cornerHud(w,h,canvas.width,frameCamera,globeFrame?.lat,frameState.regionYear,hasScene?(clock?.simTime??frontline.time):0);
+  const hudSimTime=hasScene&&battleCode?(clock?.simTime??frontline.time)*battleCode.frontlineDaysPerSecond(frontline):0;
+  cornerHud(w,h,canvas.width,frameCamera,globeFrame?.lat,frameState.regionYear,hudSimTime);
   const yearLocked=!gpu||state.dataset!=='europe'||!historicalRegionsCatalog.available||
    state.combatActive||!!frontline?.frozen||frontStarting||combatLayer.busy;
   if(yearTrigger.disabled!==yearLocked)yearTrigger.disabled=yearLocked;
@@ -797,7 +772,7 @@ async function drawMapFrame(now:number){
   }
  }
  if(state.dataset==='europe'&&gpu?.paletteError)$('error').textContent=gpu.paletteError+'，正在使用默认配色';
- if((eye?.adapting||gazeChanging||settledFromMotion||animatingMarkers||(markerDemo.ready&&markerDemo.playing))&&!renderMode&&!state.exportMode)draw();
+ if((eye?.adapting||gazeChanging||settledFromMotion||animatingMarkers)&&!renderMode&&!state.exportMode)draw();
 }
 async function render(){
  if(gpu){
@@ -821,7 +796,6 @@ async function render(){
 }
 function changed(){
  if(renderMode)return;
- text.gpuCheckResult='';text.lineCheckResult='';text.coastCheckResult='';
  camera.x=Math.max(-1e8,Math.min(1e8,camera.x));camera.y=Math.max(-1e8,Math.min(1e8,camera.y));
  ++state.revision;renderAbort?.abort();state.pending=true;draw();clearTimeout(renderTimer);if(!state.drag)renderTimer=setTimeout(render,130);
 }
@@ -852,7 +826,7 @@ function zoom(factor,px=state.width/2,py=state.height/2){
 function reset(){
  state.detailFocus=undefined;
  if(state.width===1){const r=viewport.getBoundingClientRect();if(r.width>=1&&r.height>=1){state.width=r.width;state.height=r.height;resizeBuffers();}}
- state.experimentActive=false;state.region='europe';
+ state.region='europe';
  if(state.dataset==='europe'&&gisBounds){
   if(isGlobeActive()){
    globe.stopMotion();
@@ -866,9 +840,8 @@ function reset(){
  }else Object.assign(camera,{x:0,y:0,scale:2});
  changed();
 }
-function setSeed(value:number){if(!Number.isInteger(value)||value<0||value>4294967295)throw Error('种子应为0—4294967295的整数');state.seed=value;changed();}
 
-function selectLayer(name:ViewerSettings['layer']){state.layer=name;}
+function selectLayer(name:MapState['layer']){state.layer=name;}
 function updateDataset(){
  $('battleMode').hidden=state.dataset!=='europe';
  text.datasetInfo='真球面解析地球引擎：全球 10 场连续驱动与 WebGL2 战线绘制。';
@@ -895,7 +868,7 @@ async function loadDatasets(attempt=0){
  }
 }
 const combatLayer=new CombatLayer(()=>draw(),snapshot,execute,async({scene,model})=>{
- await sharedMapReady;if(!state.combatVisible)throw Error('交战图层已关闭');frontline.pause();frontline.images={};
+ await sharedMapReady;if(!state.combatVisible)throw Error('交战图层已关闭');frontline.pause();
 try{
   playback?.clear();
   const factions=battleCode.scriptFactions({pair:scene.participants,factions:scene.factions,scenario:scene.scenario?.generator});
@@ -905,7 +878,7 @@ try{
   arbitration.announceOpening(factions);
   frontline.openEnded=true;playback.resetLiveDynamics();restoreFrontLayer(!!scene.generic);selectLayer('background');
   state.combatBounds=scene.bounds;state.combatPair=scene.participants;state.combatCountries=[...factions.red,...factions.blue];
-  state.combatActive=true;state.experimentActive=false;frontline.active=true;
+  state.combatActive=true;frontline.active=true;
   await playback.syncLiveEpochPlans();focusFrontline();
   await recordBridge.waitUntil(()=>frontline.workerReady&&!!frontline.colors,'交战初始化');
   if(!frontline.gpu)await recordBridge.waitUntil(()=>!!frontline.renderPaths&&!frontline.renderBusy,'交战画面');
@@ -924,7 +897,7 @@ try{
  beginPeacetime:async()=>{
   await sharedMapReady;
   if(!state.combatVisible)throw Error('交战图层已关闭');
-  frontline.pause();frontline.images={};
+  frontline.pause();
   playback?.clear();
   const {fieldStrength,temperature,temperatureMin,surgeKm}=preferredFrontDynamics();
   const {scene,model}=battleCode.buildPeacetimeScene({fieldStrength,temperature,temperatureMin,surgeKm,duration:120});
@@ -937,7 +910,7 @@ try{
   playback.recordLiveCamera({time:0,mode:'focus',center:[camera.x,camera.y],scale:camera.scale});
   restoreFrontLayer(true);selectLayer('background');
   state.combatBounds=scene.bounds;state.combatPair=[];state.combatCountries=undefined;
-  state.combatActive=false;state.experimentActive=false;frontline.active=false;
+  state.combatActive=false;frontline.active=false;
   await playback.syncLiveEpochPlans();
   frontline.play();
   draw();
@@ -1017,45 +990,14 @@ function focusFrontline(overview=false){
  }
  changed();
 }
-async function enterFrontline(){
- await ensureBattle();
- if(frontStarting)return;combatLayer.end();frontStarting=true;
- try{await sharedMapReady;await combatLayer.loadDataset(historicalMapYear());const meta=await frontline.load(combatRegionCodes(['Austria','Hungary']));state.dataset='europe';state.region='europe';state.experimentActive=false;selectLayer('background');updateDataset();
-  frontline.pause();restoreFrontDynamics();frontline.seek(0);playback.resetLiveDynamics();restoreFrontLayer();state.combatActive=true;state.combatVisible=true;frontline.active=true;
-  combatLayer.generic=false;combatLayer.selected='Austria';combatLayer.opponent='Hungary';combatLayer.active=true;combatLayer.show(true);clearHighlightState();playback?.clear();state.combatBounds=meta.bounds;state.combatPair=['Austria','Hungary'];
-  text.frontStatus=meta.scenario.commands.length+' 条推进 · '+Math.round(meta.scenario.duration/60)+' 分钟 · 省县行政区外缘';focusFrontline();frontline.play();
- }catch(e){text.frontStatus=e.message;throw e;}finally{frontStarting=false;}
-}
-async function enterExperiment(){throw Error('历史边界实验已从对战仓移除');}
-async function enterEuropeLibrary(){
- state.boundaryOverlay=true;selectLayer('background');await saveSettings('boundaryOverlay');
-}
-async function repartition(){throw Error('历史边界实验已从对战仓移除');}
-function locate(region:string,x:number,y:number,scale:number){
- state.dataset='europe';state.region=region;state.experimentActive=false;selectLayer('background');updateDataset();
- Object.assign(camera,{x,y,scale});
- if(isGlobeActive()){
-  const ll=mercatorToLonLat(x,y);
-  globe.flyTo({lon:ll.lon,lat:ll.lat,scale,pitch:scale<30?0:18*DEG,bearing:0,durationMs:800});
-  ensureGlobeLoop();
- }
- changed();
-}
 function exportView(){return {camera:{...camera},...viewSettings()};}
 function viewSettings(){return {projection:state.projection,globeLighting:state.globeLighting,globeAtmosphere:state.globeAtmosphere,sunLon:state.sunLon,layers:{borders:state.borders,waterOverlay:state.waterOverlay,cities:state.cities,heightOverlay:state.heightOverlay,landscapeOverlay:state.landscapeOverlay,economyOverlay:state.economyOverlay,boundaryOverlay:!!state.boundaryOverlay,frontfieldOverlay:!!state.frontfieldOverlay,trafficOverlay:!!state.trafficOverlay,eventOverlay:!!state.eventOverlay},contourDetail:state.contourDetail,terrainFractal:state.terrainFractal,terrainSuperResolution:state.terrainSuperResolution,phaseShift:state.phaseShift,bendScale:state.bendScale,crossSamples:state.crossSamples,layer:state.layer,frontLayer:frontline?.layer??'control',glowStyle:Number(state.frontGlowStyle??3),situationStyle:Number(state.situationBoxStyle??1),range:state.bendStrength,intensity:state.fractalIntensity,sourceStrength:state.sourceStrength,displayQuality:state.displayQuality,regionTimeline:state.regionTimeline,regionYear:state.regionYear,regionFill:state.regionFill,boundaryYear:state.boundaryYear,boundaryScale:state.boundaryScale};}
 const actions:Record<import('../contracts/panel.js').ViewerAction,()=>void|Promise<void>>={
- proceduralExperiment:async()=>{await execute({kind:'setting',key:'dataset',value:'procedural'});},
  reset,
  viewGlobe:()=>{if(!gpu)throw Error('三维球体无法启动：'+gpuFailure);state.dataset='europe';state.projection='globe';globe.flyTo({lon:18*DEG,lat:28*DEG,scale:23500,pitch:10*DEG,bearing:0,durationMs:850});ensureGlobeLoop();changed();},
  viewEurope:()=>{if(!gpu)throw Error('三维球体无法启动：'+gpuFailure);state.dataset='europe';state.projection='globe';globe.flyTo({lon:12.5*DEG,lat:47.5*DEG,scale:8200,pitch:22*DEG,bearing:0,durationMs:850});ensureGlobeLoop();changed();},
  alignNorth:()=>{if(!isGlobeActive())return;globe.flyTo({lon:globe.lon,lat:globe.lat,scale:globe.scale,pitch:0,bearing:0,durationMs:480});ensureGlobeLoop();},
  view1:()=>zoom((state.dataset==='europe'?20000:2)/camera.scale),view100:()=>zoom((state.dataset==='europe'?200:0.02)/camera.scale),view10000:()=>zoom((state.dataset==='europe'?2:0.0002)/camera.scale),
- alpineDetail:()=>locate('alps',1168854.6533,5860839.8299,12),corsicaDetail:()=>locate('corsica',1024139.315,5071529.877,15),fractalCoastDetail:()=>locate('corsica',1026314.315,5073509.877,.8647),rhineView:()=>locate('europe',859000,6175000,35),
- deLuExperiment:enterExperiment,europeBoundaryOverview:async()=>{await enterEuropeLibrary();reset();},resegment:repartition,
- clearResegment:()=>{},
- gpuCheck:async()=>{text.gpuCheckResult='请通过 Verify.ps1 运行核心核验';return;},
- lineCheck:async()=>{try{text.lineCheckResult='正在验证…';text.lineCheckResult=await lineFields.verify(camera,state);}catch(e){text.lineCheckResult=e.message;throw e;}},
- frontEnter:enterFrontline,
  frontDeclareWar:async()=>{
   if(!combatLayer.coalitionReady)throw Error('请先在地图右键选择红方与蓝方国家，再在外交系统点击开战');
   if(shared?.active)shared.leave();
@@ -1100,10 +1042,9 @@ const actions:Record<import('../contracts/panel.js').ViewerAction,()=>void|Promi
  frontLeave:async()=>{cancelBattleOpening();playback?.clear();clearHighlightState();combatLayer.end();combatLayer.show(false);state.combatPair=null;if(frontline){frontline.pause();frontline.active=false;}state.combatActive=false;state.combatVisible=false;restoreFrontDynamics();restoreFrontLayer();changed();await saveSettings('combatVisible');},
  frontSave:()=>{if(!frontline.scene)throw Error('请先载入交战场景');const blob=new Blob([JSON.stringify(frontline.scene.settlement?playback.buildLiveBattleScript():frontline.scene.scenario,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='nomos-combat-instructions.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},
  frontSaveScript:()=>{const bs=playback.buildLiveBattleScript();if(!bs)throw Error('请先载入交战场景');const blob=new Blob([battleCode.formatBattleScript(bs)],{type:'text/plain;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='nomos-battle.nomos';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},
- newSeed:()=>setSeed((state.seed+1)>>>0)
 };
-const numericSettings:Partial<Record<keyof ViewerSettings,[number,number]>>={displayQuality:[.5,2.5],bendStrength:[0,4],fractalIntensity:[0,2],sourceStrength:[0,1],phaseShift:[-.5,.5],globePitch:[0,62],sunLon:[-180,180],seed:[0,4294967295],landscapeSeed:[0,4294967295],detail:[-2,2],regionYear:[0,2000],boundaryYear:[1500,2100],boundaryScale:[300,10000],frontSpeed:[.5,2],frontFieldStrength:[0,2.5],frontTemperature:[0,5],frontTemperatureMin:[0,5],frontSurgeKm:[0,101]};
-const enumSettings={dataset:['europe','procedural'],projection:['globe','flat'],globeLighting:['studio','solar'],layer:['background','height','landscape','economy','boundary','frontfield'],frontLayer:['control','evidence','river','divide','city','mobility','speed'],frontGlowStyle:['1','2','3','4','5'],situationBoxStyle:['1','2','3','4']};
+const numericSettings:Partial<Record<keyof ViewerSettings,[number,number]>>={displayQuality:[.5,2.5],bendStrength:[0,4],fractalIntensity:[0,2],sourceStrength:[0,1],phaseShift:[-.5,.5],globePitch:[0,62],sunLon:[-180,180],regionYear:[0,2000],frontSpeed:[.5,2],frontFieldStrength:[0,2.5],frontTemperature:[0,5],frontTemperatureMin:[0,5],frontSurgeKm:[0,101]};
+const enumSettings={projection:['globe','flat'],globeLighting:['studio','solar'],frontLayer:['control','evidence','river','divide','city','mobility','speed'],frontGlowStyle:['1','2','3','4','5'],situationBoxStyle:['1','2','3','4']};
 const booleanSettings=['borders','regionTimeline','waterOverlay','cities','heightOverlay','landscapeOverlay','economyOverlay','boundaryOverlay','frontfieldOverlay','trafficOverlay','eventOverlay','combatVisible','arrows','contourDetail','grid','roi','globeAtmosphere',...TERRAIN_DETAIL_KEYS];
 function saveSettings(...keys:(keyof ViewerSettings)[]){
  const values=snapshot().settings;
@@ -1137,14 +1078,6 @@ function loadSettings(){
  }
  Object.assign(state,viewerHistoricalSettings(saved));
  if(!gpu)state.projection='flat';
- state.waterOverlay=waterOverlaySetting(saved.layer,saved)??state.waterOverlay;
- state.economyOverlay=economyOverlaySetting(saved.layer,saved)??state.economyOverlay;
- state.boundaryOverlay=typeof saved.boundaryOverlay==='boolean'?saved.boundaryOverlay:saved.layer==='boundary';
- state.frontfieldOverlay=typeof saved.frontfieldOverlay==='boolean'?saved.frontfieldOverlay:saved.layer==='frontfield';
- if(state.layer==='height'||state.layer==='landscape'){
-  state[state.layer==='height'?'heightOverlay':'landscapeOverlay']=true;
- }
- state.layer='background';
  if(!frontline)return;
  if(typeof saved.frontSpeed==='number'&&saved.frontSpeed>=.5&&saved.frontSpeed<=2)frontline.speed=saved.frontSpeed;
  restoreFrontDynamics();
@@ -1238,19 +1171,19 @@ async function execute(command:PanelCommand){
    }
    return;
   }
-  if(command.kind==='import'||command.kind==='action'&&['frontEnter','deLuExperiment','europeBoundaryOverview'].includes(command.name)||command.kind==='setting'&&['dataset','combatVisible'].includes(command.key))shared.leave();
+  if(command.kind==='import'||command.kind==='setting'&&command.key==='combatVisible')shared.leave();
  }
 
  if(!command||typeof command!=='object')throw Error('无效命令');
  if(frontline?.scene?.settlement&&command.kind==='situation')throw Error('已确认停战');
- if(frontline?.frozen&&(command.kind==='setting'&&['dataset','combatVisible','frontFieldStrength','frontTemperature','frontTemperatureMin','frontSurgeKm'].includes(command.key)||command.kind==='seek'||command.kind==='import'||command.kind==='situation'||command.kind==='action'&&['frontReset','frontPlay','frontLeave'].includes(command.name)))throw Error('请先确认或取消仲裁');
+ if(frontline?.frozen&&(command.kind==='setting'&&['combatVisible','frontFieldStrength','frontTemperature','frontTemperatureMin','frontSurgeKm'].includes(command.key)||command.kind==='seek'||command.kind==='import'||command.kind==='situation'||command.kind==='action'&&['frontReset','frontPlay','frontLeave'].includes(command.name)))throw Error('请先确认或取消仲裁');
  if(command.kind==='exportView'){if(frontline?.scene?.generic)throw Error('此交战请使用右下角结束录制保存视频。');return exportView();}
  if(command.kind==='action'){if(!VIEWER_ACTIONS.includes(command.name))throw Error('未知地图操作');await actions[command.name]();return;}
  if(command.kind==='seek'||command.kind==='import'||command.kind==='situation'){
   return playback.execute(command);
  }
  if(command.kind!=='setting')throw Error('未知命令');const {key,value}=command;
- if(key in numericSettings){const [min,max]=numericSettings[key]!;if(typeof value!=='number'||!Number.isFinite(value)||value<min||value>max||(['seed','landscapeSeed','boundaryYear','regionYear'].includes(key)&&!Number.isInteger(value)))throw Error('参数超出有效范围');}
+ if(key in numericSettings){const [min,max]=numericSettings[key]!;if(typeof value!=='number'||!Number.isFinite(value)||value<min||value>max||(key==='regionYear'&&!Number.isInteger(value)))throw Error('参数超出有效范围');}
  else if(key in enumSettings){if(!(enumSettings[key] as string[]).includes(String(value)))throw Error('未知参数值');}
  else if(!booleanSettings.includes(key)||typeof value!=='boolean')throw Error('未知地图参数');
  if(terrainDetail){
@@ -1263,10 +1196,9 @@ async function execute(command:PanelCommand){
  if(command.key==='regionTimeline'||command.key==='regionYear'){
   return seekMapYear(command.key,command.value,command.key==='regionYear'&&command.playback);
  }
- if(key==='economyOverlay'||key==='layer'&&value==='economy'){
+ if(key==='economyOverlay'){
   if(state.dataset!=='europe'||!gpu)throw Error('经济场需要真实地图和 WebGL2');
-  if(key==='layer')state.layer='background';
-  state.economyOverlay=key==='layer'||value===true;
+  state.economyOverlay=value;
   changed();await commitOverlaySettings('economyOverlay');return;
  }
  if(key==='boundaryOverlay'){
@@ -1281,7 +1213,7 @@ async function execute(command:PanelCommand){
   await commitOverlaySettings(key);
   return;
  }
- if(state.dataset!=='europe'&&['borders','regionTimeline','regionYear','waterOverlay','cities','combatVisible','contourDetail','bendStrength','fractalIntensity','sourceStrength','frontGlowStyle','situationBoxStyle','displayQuality','boundaryYear','boundaryScale','projection','globeLighting','globeAtmosphere','globePitch','sunLon'].includes(key))throw Error('此参数需要欧洲地图');
+ if(state.dataset!=='europe'&&['borders','regionTimeline','regionYear','waterOverlay','cities','combatVisible','contourDetail','bendStrength','fractalIntensity','sourceStrength','frontGlowStyle','situationBoxStyle','displayQuality','projection','globeLighting','globeAtmosphere','globePitch','sunLon'].includes(key))throw Error('此参数需要欧洲地图');
  if(key==='waterOverlay'){
   if(!hasWebglLines)throw Error('水系场需要 WebGL2');
   if(value)await lineFields.loadWater();
@@ -1292,7 +1224,6 @@ async function execute(command:PanelCommand){
   return;
  }
  if(!gpu&&['contourDetail','bendStrength','fractalIntensity','sourceStrength','frontGlowStyle','situationBoxStyle','projection','globeLighting','globeAtmosphere','globePitch','sunLon'].includes(key))throw Error('此参数需要WebGL2');
- if(key==='dataset'){cancelBattleOpening();playback?.clear();clearHighlightState();combatLayer.end();combatLayer.show(false);state.combatPair=null;if(frontline){frontline.pause();frontline.active=false;}state.combatVisible=false;state.combatActive=false;state.dataset=value;if(state.layer==='boundary')selectLayer('background');updateDataset();phaseProbe=null;reset();return;}
  if(key==='projection'){globe.stopMotion();if(value==='globe')syncCameraToGlobe();else syncGlobeToCamera();state.projection=value;changed();await saveSettings(key);return;}
  if(key==='globePitch'){globe.stopMotion();globe.pitch=clamp(Number(value),0,62)*DEG;state.globePitch=Math.round(globe.pitch*RAD);draw();return;}
  if(key==='globeLighting'||key==='globeAtmosphere'||key==='sunLon'){Object.assign(state,{[key]:value});draw();await saveSettings(key);return;}
@@ -1302,7 +1233,6 @@ async function execute(command:PanelCommand){
   if(value&&!await currentTrafficRevision())throw Error('交通场数据正在准备或尚未生成');
   state.trafficOverlay=value;changed();await commitOverlaySettings(key);return;
  }
- if(key==='layer'){if(value==='frontfield'){if(!gpu)throw Error('战线场需要WebGL2');state.frontfieldOverlay=true;selectLayer('background');changed();await saveSettings('frontfieldOverlay');return;}if(value==='boundary')await enterEuropeLibrary();else{selectLayer('background');changed();await saveSettings(key);}return;}
  if(key==='frontSpeed'){
   if(frontline.remote&&shared?.active)await shared.setRate(Number(value));
   frontline.speed=Number(value);await saveViewerPreferences({frontSpeed:frontline.speed});return;
@@ -1328,22 +1258,20 @@ async function execute(command:PanelCommand){
   state.combatActive=false;state.combatPair=null;state.combatVisible=false;
   restoreFrontDynamics();restoreFrontLayer();combatLayer.show(false);changed();await saveSettings(key);return;
  }
- if(key==='seed'){setSeed(value as number);return;}
- if(['landscapeSeed','detail'].includes(key)&&state.dataset==='europe')throw Error('此参数仅用于程序化试验地图');
  Object.assign(state,{[key]:value});
  if(key==='borders'&&!value)void lineFields.prepareBorderFrame(camera,state,null);
  if(key==='displayQuality')resizeBuffers();
  if(key==='cities'&&value)void historicalReady.then(()=>historicalSeek.catch(()=>{})).then(()=>loadMapCities());
- if(['bendStrength','fractalIntensity','sourceStrength','boundaryYear','boundaryScale'].includes(key))inputController.bumpProbeRevision();
+ if(['bendStrength','fractalIntensity','sourceStrength'].includes(key))inputController.bumpProbeRevision();
  changed();
  await commitOverlaySettings(key);
 }
 function snapshot():ViewerSnapshot{
  const front=frontline??idleFrontSettings();
- const settings={dataset:state.dataset,layer:state.layer,projection:state.projection,globeLighting:state.globeLighting,...Object.fromEntries([...booleanSettings,...Object.keys(numericSettings).filter(k=>k!=='frontSpeed'&&k!=='frontFieldStrength'&&k!=='frontTemperature'&&k!=='frontTemperatureMin'&&k!=='frontSurgeKm')].map(k=>[k,state[k]])),frontSpeed:frontline?.remote&&shared?.active?shared.rate:front.speed,frontFieldStrength:front.fieldStrength,frontTemperature:front.temperature,frontTemperatureMin:front.temperatureMin??front.temperature,frontSurgeKm:front.surgeKm??101,frontLayer:front.layer,frontGlowStyle:String(state.frontGlowStyle??'3'),situationBoxStyle:String(state.situationBoxStyle??'1')} as ViewerSettings;
+ const settings={projection:state.projection,globeLighting:state.globeLighting,...Object.fromEntries([...booleanSettings,...Object.keys(numericSettings).filter(k=>k!=='frontSpeed'&&k!=='frontFieldStrength'&&k!=='frontTemperature'&&k!=='frontTemperatureMin'&&k!=='frontSurgeKm')].map(k=>[k,state[k]])),frontSpeed:frontline?.remote&&shared?.active?shared.rate:front.speed,frontFieldStrength:front.fieldStrength,frontTemperature:front.temperature,frontTemperatureMin:front.temperatureMin??front.temperature,frontSurgeKm:front.surgeKm??101,frontLayer:front.layer,frontGlowStyle:String(state.frontGlowStyle??'3'),situationBoxStyle:String(state.situationBoxStyle??'1')} as ViewerSettings;
  settings.regionFill=state.combatVisible;
- return {experiment:state.combatActive||state.combatVisible?'combat':'none',settings,camera:{...camera},text:{...text,status:$('status').textContent,error:$('error').textContent,frontError:frontline?.error||''},gpu:!!gpu,waterOverlayAvailable:hasWebglLines,historicalRegions:historicalRegionsCatalog,cameraInteracting:mapCameraInteracting(),experimentActive:false,busy:frontStarting,
-  combat:{active:!!state.combatActive,loaded:!!frontline?.scene,showcase:!!frontline?.scene?.showcase&&state.combatVisible,playing:frontline?.remote&&shared?.active?shared.advancing:!!frontline?.playing,time:front.time,duration:frontline?.scene?.scenario.duration??300,title:frontline?.scene?.title,participants:state.combatPair||frontline?.scene?.participants},phaseProbe,partition};
+ return {settings,camera:{...camera},text:{...text,status:$('status').textContent,error:$('error').textContent,frontError:frontline?.error||''},gpu:!!gpu,waterOverlayAvailable:hasWebglLines,historicalRegions:historicalRegionsCatalog,cameraInteracting:mapCameraInteracting(),busy:frontStarting,
+  combat:{active:!!state.combatActive,loaded:!!frontline?.scene,showcase:!!frontline?.scene?.showcase&&state.combatVisible,playing:frontline?.remote&&shared?.active?shared.advancing:!!frontline?.playing,time:front.time,duration:frontline?.scene?.scenario.duration??300,title:frontline?.scene?.title,participants:state.combatPair||frontline?.scene?.participants}};
 }
 const cityAtScreen=(px:number,py:number)=>{
  const wPt=world(px,py);
@@ -1424,7 +1352,6 @@ const inputController = installInputController({
     text.probeH = p.heightMetres == null ? '—' : p.heightMetres.toFixed(2) + ' m';
     text.probeM = p.landscape == null ? '—' : p.landscape.toFixed(6);
     text.probeE = p.economy == null ? '—' : p.economy.toFixed(6);
-    phaseProbe = null;
   },
   onClick: ({ x, y, button }) => {
     if (button === 0 && state.combatActive && combatLayer.toolMode === 'single') {
@@ -1450,132 +1377,6 @@ document.addEventListener('visibilitychange', () => {
  else draw();
 });
 if(!renderMode&&state.cities&&!isHistoricalActive())void cities.load();
-if(new URLSearchParams(location.search).get('demo')==='frontline')void datasetsReady.then(enterFrontline).catch(e=>{$('error').textContent=e.message;});
-const markerDemo:{
- active:boolean;
- ready:boolean;
- duration:number;
- playing:boolean;
- time:number;
- speed:number;
- lastTick:number|null;
- events:ReturnType<BattleCode['createMarkerShowcaseEvents']>;
- follow?:{timeline:InstanceType<BattleCode['EventCameraTimeline']>;base:Camera};
- syncUi?:()=>void;
-}={
- active:false,
- ready:false,
- duration:0,
- playing:true,
- time:0,
- speed:1,
- lastTick:null,
- events:[]
-};
-const eventCameraDemo=searchParams.get('demo')==='event-camera';
-if(!renderMode&&(searchParams.get('demo')==='markers'||eventCameraDemo)){
- await ensureBattle();
- const route=eventCameraDemo?battleCode.createEventCameraDemo():undefined;
- markerDemo.duration=route?.duration??battleCode.MARKER_SHOWCASE_DURATION;
- const initT=Number(searchParams.get('t'));
- const initPaused=searchParams.get('paused')==='1';
- markerDemo.active=true;
- markerDemo.time=Number.isFinite(initT)?((initT%markerDemo.duration)+markerDemo.duration)%markerDemo.duration:0;
- markerDemo.playing=!initPaused;
- markerDemo.events=route?.events??battleCode.createMarkerShowcaseEvents();
-
- const bar=document.createElement('div');
- bar.id='markerDemoBar';
- bar.style.cssText='position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:40;display:flex;align-items:center;gap:10px;padding:8px 14px;background:rgba(244,239,228,0.95);border:1.5px solid rgba(30,36,33,0.9);box-shadow:0 6px 20px rgba(14,18,16,0.28);border-radius:3px;font-family:Georgia,"Noto Serif SC","Source Han Serif SC",serif;color:#1e2421;font-size:13px;';
- const btnStyle='padding:4px 10px;border:1px solid #8c6b32;background:#f8f4ea;color:#1e2421;font:inherit;font-weight:700;cursor:pointer;border-radius:2px;';
- const playBtn=document.createElement('button');
- playBtn.type='button';
- playBtn.style.cssText=btnStyle;
- const slider=document.createElement('input');
- slider.type='range';
- slider.min='0';
- slider.max=String(markerDemo.duration);
- slider.step='0.05';
- slider.setAttribute('aria-label','演示时间（秒）');
- slider.style.cssText='width:220px;accent-color:#8c6b32;cursor:pointer;';
- const timeEl=document.createElement('span');
- timeEl.style.cssText='min-width:62px;text-align:right;font-variant-numeric:tabular-nums;font-weight:700;color:#5e4315;';
- const speedBtn=document.createElement('button');
- speedBtn.type='button';
- speedBtn.style.cssText=btnStyle;
- const replayBtn=document.createElement('button');
- replayBtn.type='button';
- replayBtn.textContent='重播';
- replayBtn.style.cssText=btnStyle;
-
- const syncUi=()=>{
-  playBtn.textContent=markerDemo.playing?'暂停':'播放';
-  slider.value=markerDemo.time.toFixed(2);
-  timeEl.textContent=`T+${markerDemo.time.toFixed(1)}s`;
-  speedBtn.textContent=`${markerDemo.speed}×`;
- };
- markerDemo.syncUi=syncUi;
- playBtn.onclick=()=>{
-  markerDemo.playing=!markerDemo.playing;
-  markerDemo.lastTick=null;
-  syncUi();
-  draw();
- };
- slider.oninput=()=>{
-  markerDemo.time=Number(slider.value)||0;
-  markerDemo.lastTick=null;
-  syncUi();
-  draw();
- };
- speedBtn.onclick=()=>{
-  const speeds=[0.5,1,2];
-  markerDemo.speed=speeds[(speeds.indexOf(markerDemo.speed)+1)%speeds.length];
-  syncUi();
- };
- replayBtn.onclick=()=>{
-  markerDemo.playing=true;
-  markerDemo.time=0;
-  markerDemo.lastTick=null;
-  syncUi();
-  draw();
- };
- bar.append(playBtn,slider,timeEl,speedBtn,replayBtn);
- document.body.append(bar);
- syncUi();
-
- void datasetsReady.then(()=>{
-  globe.stopMotion();
-  const demoScale=Math.max(3200000/Math.max(640,state.width),2450000/Math.max(480,state.height));
-  Object.assign(state,{dataset:'europe',cities:true});
-  if(route){
-   Object.assign(globe,{pitch:0,bearing:0});
-   const base={x:route.start[0],y:route.start[1],scale:900000/Math.max(360,Math.min(state.width,state.height))};
-   markerDemo.follow={timeline:new battleCode.EventCameraTimeline(),base};
-   Object.assign(camera,base);
-   syncCameraToGlobe();
-  }else{
-   Object.assign(globe,{lon:10.5*DEG,lat:48.2*DEG,pitch:0,bearing:0,scale:clamp(demoScale,800,6000)});
-   if(isGlobeActive())syncGlobeToCamera();
-   else{camera.x=1162000;camera.y=6020000;camera.scale=clamp(demoScale,800,6000);syncCameraToGlobe();}
-  }
-  markerDemo.ready=true;
-  changed();
-  draw();
- }).catch(e=>{$('error').textContent=e.message;});
-}
-if (!renderMode && new URLSearchParams(location.search).get('demo') === 'solar') {
- void datasetsReady.then(() => {
-  if (!gpu) throw Error('太阳光学预览需要 WebGL2');
-  globe.stopMotion();
-  Object.assign(state, {dataset:'europe', projection:'globe', globeLighting:'solar', globeAtmosphere:true, sunLon:-149});
-  Object.assign(globe, {lon:37*DEG, lat:-5.9*DEG, pitch:0, bearing:0, scale:28000*1080/Math.max(1,state.height)});
-  syncGlobeToCamera();
-  solarGaze.reset();
-  changed();
- }).catch(e => { $('error').textContent = e.message; });
-}
-
-
 function wireSharedBattle(){
  if(!shared||!frontline)return;
  frontline.remoteOrders=async items=>{
@@ -1603,7 +1404,6 @@ async function mountBattle(host:VideoHost){
   return module.declarationOutline(combatLayer.data,id,clock?.cumulativeBorders,scene?.political.countries);
  });
  frontline??=new module.NomosFrontline(draw,renderMode);
- frontline.integrated=true;
  frontline.sharedFractalModel=state.fractalModel;
  arrows=new module.CombatArrows(frontline,draw,message=>{combatLayer.error=message;combatLayer.update();});
  frontline.speed=Number(savedViewerSettings.frontSpeed??1);
@@ -1680,10 +1480,6 @@ async function mountBattle(host:VideoHost){
    regionPalette,
    combatRegionCodes,
  });
- const sharedSession=new URLSearchParams(location.search).get('arbitration');
- if(sharedSession&&!renderMode)void arbitration.attach(sharedSession,async(script,time)=>{
-  await playback.loadBattleScriptLive(script,false);await playback.advanceLiveScriptTo(time);frontline.seek(time);
- }).catch(e=>{text.frontStatus=e.message;$('error').textContent=e.message;});
  wireSharedBattle();
  return recordBridge.renderAPI;
 }
@@ -1701,32 +1497,18 @@ function getRecordLines(){
 if(renderMode){
  window.nomosRender=await viewerModes.open(requestedMode);
 }
-else if(state.combatVisible||searchParams.has('arbitration'))window.nomosRender=await ensureBattle();
-if(!window.nomosRender){
- // Legacy recording calls from an ordinary map tab select the module on first use.
- window.nomosRender={
-  async loadVideoProject(project,config){
-   const api=await viewerModes.open(project.modeId);
-   window.nomosRender=api;
-   await api.loadVideoProject(project,config);
-  },
-  async loadProject(config){await ensureBattle();return recordBridge.renderAPI.loadProject(config);},
-  async loadBattleScript(script,config,opts){await ensureBattle();return recordBridge.renderAPI.loadBattleScript(script,config,opts);},
-  async renderAt(time,config,next,reuse){await ensureBattle();return recordBridge.renderAPI.renderAt(time,config,next,reuse);},
-  dispose(){recordBridge?.renderAPI.dispose();}
- } satisfies RenderAPI;
-}
+else if(state.combatVisible)window.nomosRender=await ensureBattle();
 if(renderMode){const style=document.createElement('style');style.textContent='.surface,#cornerHud,#openControl,#jumpMapYear,#operatorDock{display:none!important}';document.head.append(style);}
 else {
  mountMapYearJump();
  panelShell=createPanelShell(snapshot,execute,()=>combatLayer.availableTools());
  combatLayer.onToolsChanged=panelShell.toolsChanged;
  const initialPanel=searchParams.get('panel');
- if(initialPanel==='battleTools'||initialPanel==='aiTools')panelShell.open('battleTools');
+ if(initialPanel==='battleTools')panelShell.open('battleTools');
  combatLayer.show(state.combatVisible);
  historicalReady=Promise.all([
-  apiFetch('/historical-regions/catalog').then(r=>r.ok?r.json():null).catch(()=>null),
-  apiFetch('/historical-cities/catalog').then(r=>r.ok?r.json():null).catch(()=>null),
+  apiFetch('/_engine/regions/catalog').then(r=>r.ok?r.json():null).catch(()=>null),
+  apiFetch('/_engine/cities/catalog').then(r=>r.ok?r.json():null).catch(()=>null),
  ]).then(async ([regCat,cityCat])=>{
   if(regCat&&typeof regCat.available==='boolean'){
    historicalRegionsCatalog={available:regCat.available,minYear:Number(regCat.minYear??0),maxYear:Number(regCat.maxYear??2000),changeDates:regCat.changeDates??[]};
@@ -1751,7 +1533,7 @@ else {
  });
 }
 
-if(!renderMode&&!new URLSearchParams(location.search).has('demo')&&!new URLSearchParams(location.search).has('arbitration')){
+if(!renderMode&&!new URLSearchParams(location.search).has('demo')){
  let previous:{view:ReturnType<typeof exportView>;globe:{lon:number;lat:number;scale:number;pitch:number;bearing:number}}|undefined;
  shared=connectLiveMap({
   preferredRate:()=>frontline?.speed??Number(savedViewerSettings.frontSpeed??1),
@@ -1763,7 +1545,7 @@ if(!renderMode&&!new URLSearchParams(location.search).has('demo')&&!new URLSearc
      liveEventCamera?.reset();
      const {lon,lat,scale,pitch,bearing}=globe;
      previous??={view:exportView(),globe:{lon,lat,scale,pitch,bearing}};frontline.pause();playback?.clear();arrows.cancel();
-     Object.assign(state,{dataset:'europe',region:'europe',projection:'globe',experimentActive:false});
+     Object.assign(state,{dataset:'europe',region:'europe',projection:'globe'});
      selectLayer('background');updateDataset();
     }
     frontline.remote=true;

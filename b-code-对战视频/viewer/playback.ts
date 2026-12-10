@@ -106,7 +106,7 @@ export function createBattlePlayback(deps:PlaybackContext){
   state.regionYear=regionYear??2000;
   state.regionTimeline=regionYear!==null;
   await cities.setHistoricalYear(cityYear);
-  state.dataset='europe';state.region='europe';state.experimentActive=false;selectLayer('background');updateDataset();
+  state.dataset='europe';state.region='europe';selectLayer('background');updateDataset();
   const participants=scene.participants||[];
   const factions=scriptFactions({pair:participants as [string,string],factions:scene.factions,scenario:scene.scenario?.generator});
   const isPeacetime=!!scene.peacetime;
@@ -178,12 +178,11 @@ export function createBattlePlayback(deps:PlaybackContext){
   const p=frontline.scene.participants as [string,string]|undefined;
   const initFactions=frontline.initialFactions??(p&&p.length>=2?{red:[p[0]],blue:[p[1]]}:undefined);
   const isPeacetime=!!frontline.scene.peacetime||!initFactions?.red?.length||!initFactions?.blue?.length;
-  const isGeneric=!!frontline.scene.generic;
   const isMulti=!!initFactions&&(initFactions.red.length>1||initFactions.blue.length>1);
   const maxDur=frontline.scene.scenario.duration||300;
   const dur=frontline.scene.settlement?settlementEnd(frontline.scene.settlement):durationOverride!==undefined?Math.max(2,Math.min(maxDur,durationOverride)):maxDur;
   const bs=createEmptyBattleScript({
-   ...(isPeacetime?{scenario:'peacetime' as const}:isGeneric?(isMulti?{factions:initFactions}:p?{pair:p}:{}):{scenario:'austria-hungary'}),
+   ...(isPeacetime?{scenario:'peacetime' as const}:isMulti?{factions:initFactions}:{pair:[initFactions!.red[0],initFactions!.blue[0]]}),
    title:frontline.scene.title,
    trafficRevision:frontline.modelData?.trafficRevision,
    landscapeModel:frontline.modelData?.landscapeModel,

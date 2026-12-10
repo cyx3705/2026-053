@@ -730,7 +730,7 @@ class Arbitration:
                 iso = self.codes.get(cid)
                 if not iso:
                     raise ValueError(f'缺少国家 {cid} 的行政区代码')
-                fp = self.get('/administrative-footprint/' + iso)
+                fp = self.get('/_engine/regions/footprint/' + iso)
                 country = _country_from_polys([Polygon(fp['rings'][c['first']], fp['rings'][c['first']+1:c['first']+c['count']]) for c in fp['components']])
             sh.prepare(country)
             self.countries_by_id[cid] = country
@@ -841,7 +841,7 @@ class Arbitration:
         ck = (iso, level)
         if ck not in self.raw_features_cache:
             try:
-                self.raw_features_cache[ck] = self.get(f'/region-polygons/{iso}/{level}')['features']
+                self.raw_features_cache[ck] = self.get(f'/_engine/regions/polygons/{iso}/{level}')['features']
             except HTTPError as err:
                 if err.code == 404:
                     self.raw_features_cache[ck] = []
@@ -1416,7 +1416,7 @@ def load_country_geom(origin, cid, code, base_borders=None):
     else:
         if not code:
             raise ValueError(f'缺少国家 {cid} 的行政区代码')
-        fp = fetch_json(origin, '/administrative-footprint/' + code)
+        fp = fetch_json(origin, '/_engine/regions/footprint/' + code)
         g = _country_from_polys([Polygon(fp['rings'][c['first']], fp['rings'][c['first']+1:c['first']+c['count']]) for c in fp['components']])
     sh.prepare(g)
     return g
@@ -1431,7 +1431,7 @@ def load_country_regions(origin, country_geom, code, levels=(1, 2), points=()):
         xs, ys = np.asarray(points).T
     for level in levels:
         try:
-            features = fetch_json(origin, f'/region-polygons/{code}/{level}')['features']
+            features = fetch_json(origin, f'/_engine/regions/polygons/{code}/{level}')['features']
         except HTTPError as err:
             if err.code != 404:
                 raise

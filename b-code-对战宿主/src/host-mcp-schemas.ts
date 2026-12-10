@@ -24,7 +24,6 @@ export const hostMcpSchemas=[
     start:{type:'number',minimum:0,description:'源剧本起点秒'},
     duration:{type:'number',exclusiveMinimum:0,description:'正片秒数'},
     skipIntro:{type:'boolean'},
-    showArrows:{type:'boolean',description:'已停用的旧版箭头选项'},
     resume:{type:'boolean',description:'按output/folder续导'},
     generateCover:{type:'boolean',default:true},
     coverMode:{enum:['auto','first-frame'],description:'同nomos_generate_cover.mode'},

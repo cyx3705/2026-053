@@ -69,12 +69,12 @@ export async function writeBattleScriptFile(scriptPath:string,script:BattleScrip
  };
 }
 
-export async function readBattleScriptFile(scriptPath:string,options?:{strict?:boolean;requireAssets?:boolean}):Promise<BattleScript>{
+export async function readBattleScriptFile(scriptPath:string,options?:{requireAssets?:boolean}):Promise<BattleScript>{
  const [raw,assets]=await Promise.all([
   readFile(scriptPath,'utf8'),
   readScriptAssets(scriptPath)
  ]);
- return parseBattleScript(raw,{strict:options?.strict,assets,requireAssets:options?.requireAssets});
+ return parseBattleScript(raw,{assets,requireAssets:options?.requireAssets});
 }
 
 

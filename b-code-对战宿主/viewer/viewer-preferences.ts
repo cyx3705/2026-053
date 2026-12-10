@@ -3,11 +3,11 @@ import {apiFetch} from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js'
 
 const STORAGE_KEY='nomos.viewer.settings.v1';
 export const PERSISTED_VIEWER_KEYS=[
- 'layer','projection','globeLighting','globeAtmosphere','sunLon','frontLayer','frontGlowStyle','situationBoxStyle',
+ 'projection','globeLighting','globeAtmosphere','sunLon','frontLayer','frontGlowStyle','situationBoxStyle',
  'borders','regionTimeline','regionYear','waterOverlay','cities','heightOverlay','landscapeOverlay','economyOverlay',
  'boundaryOverlay','frontfieldOverlay','trafficOverlay','eventOverlay','combatVisible','arrows','contourDetail',
  ...TERRAIN_DETAIL_KEYS,'grid','roi','displayQuality','bendStrength','fractalIntensity','sourceStrength',
- 'phaseShift','boundaryYear','boundaryScale','frontSpeed','frontFieldStrength','frontTemperature','frontTemperatureMin','frontSurgeKm',
+ 'phaseShift','frontSpeed','frontFieldStrength','frontTemperature','frontTemperatureMin','frontSurgeKm',
 ] as const;
 
 async function postViewerPreferences(patch:Record<string,unknown>,defaults=false){
@@ -21,7 +21,7 @@ export async function readViewerPreferences():Promise<Record<string,unknown>>{
  let local:Record<string,unknown>={};
  try{
   const cached=JSON.parse(localStorage.getItem(STORAGE_KEY)||'{}');
-  local=Object.fromEntries([...PERSISTED_VIEWER_KEYS,'cityTimeline','cityYear'].filter(key=>Object.hasOwn(cached??{},key)).map(key=>[key,cached[key]]));
+  local=Object.fromEntries(PERSISTED_VIEWER_KEYS.filter(key=>Object.hasOwn(cached??{},key)).map(key=>[key,cached[key]]));
  }catch{}
  try{
   const response=await apiFetch('/viewer-settings',{signal:AbortSignal.timeout(3000)});

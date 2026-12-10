@@ -24,7 +24,6 @@
       "b-code-对战视频",
       "b-code-对战宿主",
       "z-BGM",
-      "z-MapLab账号",
       "z-剧本与视频导出"
     ],
     "localOnlyRoots": [
@@ -45,9 +44,7 @@
       "b-code-对战视频/host/__pycache__",
       "node_modules"
     ],
-    "archiveRoots": [
-      "z-MapLab账号"
-    ],
+    "archiveRoots": [],
     "allowedRootDirectoryPrefixes": [
       "a-",
       "b-",
@@ -70,11 +67,10 @@
     "start": "npm run start",
     "stop": "npm run stop",
     "status": "npm run status",
-    "export": "npm run export -- --duration 10",
+    "export": "npm run export -- --script <path-to-.nomos> --duration 10",
     "compile": "npm run compile -- --script <path-to-.nomos>",
     "validateScript": "npm run validate:script -- --script <path-to-.nomos>",
     "prepareTerritory": "npm run prepare:territory -- --script <semantic.nomos>",
-    "migrateTerritory": "npm run migrate:territory -- --script <legacy.nomos> --output <new.nomos.json>",
     "bilibiliLogin": "npm run bilibili -- login",
     "bilibiliPublish": "npm run bilibili -- publish --folder <export-folder> [--submit]",
     "mcpServer": "npm run mcp"

@@ -67,7 +67,7 @@ type RegionSourceChunk = {iso: string; level: number; lod: number; bounds: Bound
 let historicalSourceIndex: Promise<RegionSourceChunk[]> | undefined;
 
 async function historicalRegionSources(model: GridModel, owners: Uint16Array) {
- historicalSourceIndex ??= apiFetch('/region-sources').then(async response => {
+ historicalSourceIndex ??= apiFetch('/_engine/regions/sources').then(async response => {
   if (!response.ok) throw Error('无法读取省县界参考资料');
   const {chunks} = await response.json() as {chunks: RegionSourceChunk[]};
   return chunks.filter(({level, lod}) => (level === 1 || level === 2) && lod === 0);

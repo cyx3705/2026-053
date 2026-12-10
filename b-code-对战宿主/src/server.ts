@@ -15,7 +15,6 @@ import { workflowCommands as command } from '../contracts/workflow-commands.js';
 import { workflowHandlers } from './workflow-commands.js';
 
 const port = Number(process.env.NOMOS_PORT || DEFAULT_PORT);
-const mode = process.env.NOMOS_FRONTLINE === '1' ? 'frontline' : 'full';
 const instance = randomUUID();
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('Invalid port');
 
@@ -82,70 +81,7 @@ const battleHttp = createBattleHttp({
   live: mcpSurface.live!,
   body,
   json,
-  file,
 });
-
-function rewriteEngineUrl(u: URL): URL | null {
-  const path = u.pathname;
-  const exactMap: Record<string, string> = {
-    '/combat-country-codes': '/_engine/regions/codes',
-    '/combat-countries-detail': '/_engine/regions/detail',
-    '/region-sources': '/_engine/regions/sources',
-    '/historical-regions/catalog': '/_engine/regions/catalog',
-    '/historical-countries': '/_engine/regions/snapshot',
-    '/historical-cities/catalog': '/_engine/cities/catalog',
-    '/historical-cities': '/_engine/cities/history',
-    '/water-field.json': '/_engine/water/descriptor',
-    '/water-tiles.bin': '/_engine/water/tiles.bin',
-    '/water-coast-index.bin': '/_engine/water/coast-index.bin',
-    '/water-coast.bin': '/_engine/water/coast.bin',
-    '/water-lines.json': '/_engine/water/lines.json',
-    '/water-lines.bin': '/_engine/water/lines.bin',
-    '/water-ranks.bin': '/_engine/water/ranks.bin',
-    '/water-lakes.bin': '/_engine/water/lakes.bin',
-    '/water-lake-ranks.bin': '/_engine/water/lake-ranks.bin',
-    '/global-divides.json': '/_engine/divides/index.json',
-    '/global-divides.bin': '/_engine/divides/data.bin',
-    '/global-cities': '/_engine/cities/global',
-    '/europe-cities': '/_engine/cities/europe',
-    '/global-field-window/catalog': '/_engine/fields/catalog',
-    '/global-field-catalog': '/_engine/fields/catalog',
-    '/global-meta': '/_engine/fields/catalog',
-    '/global-field-window/overview': '/_engine/tiles/overview.bin',
-    '/global-field-window': '/_engine/fields/window',
-    '/global-vector-window': '/_engine/vectors/window',
-    '/global-tiles/index.json': '/_engine/tiles/index.json',
-  };
-  if (path === '/combat-countries') {
-    const mapped = new URL('/_engine/regions/snapshot', url);
-    mapped.searchParams.set('year', '2000');
-    mapped.searchParams.set('format', u.searchParams.get('format') === 'bin' ? 'bin' : 'json');
-    return mapped;
-  }
-  if (exactMap[path]) {
-    const mapped = new URL(exactMap[path], url);
-    mapped.search = u.search;
-    return mapped;
-  }
-  const footprint = /^\/administrative-footprint\/([A-Z]{3})$/.exec(path);
-  if (footprint) return new URL(`/_engine/regions/footprint/${footprint[1]}`, url);
-
-  const polygons = /^\/region-polygons\/([A-Z]{3})\/([12])$/.exec(path);
-  if (polygons) return new URL(`/_engine/regions/polygons/${polygons[1]}/${polygons[2]}`, url);
-
-  if (path.startsWith('/transport/')) {
-    return new URL('/_engine/transport/' + path.slice('/transport/'.length), url);
-  }
-  if (path.startsWith('/global-fields/')) {
-    return new URL('/_engine/fields/' + path.slice('/global-fields/'.length), url);
-  }
-  if (path.startsWith('/global-tiles/')) {
-    const mapped = new URL('/_engine/tiles/' + path.slice('/global-tiles/'.length), url);
-    mapped.search = u.search;
-    return mapped;
-  }
-  return null;
-}
 
 let stopping = false;
 async function stop() {
@@ -178,12 +114,6 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    const aliasedEngine = rewriteEngineUrl(u);
-    if (aliasedEngine) {
-      await mapBase.handle(req, res, aliasedEngine);
-      return;
-    }
-
     if (battleHttp.matches(req.method, path)) {
       await battleHttp.handle(req, res, u);
       return;
@@ -194,7 +124,6 @@ const server = createServer(async (req, res) => {
         engine: 'Nomos Battle Host',
         version: '1.0.0',
         protocol: 1,
-        mode,
         ...battleHttp.health(),
         instance,
         pid: process.pid,
@@ -344,18 +273,13 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    const aliases: Record<string, string> = {
-      '/': mode === 'frontline' ? 'frontline.html' : 'index.html',
-      '/index.html': mode === 'frontline' ? 'frontline.html' : 'index.html',
-      '/frontline-demo': 'frontline.html',
-    };
     const mapPage = path === '/' || path === '/index.html';
     const battleRender = u.searchParams.has('render') && (u.searchParams.get('mode') ?? 'battle') === 'battle';
-    if (mapPage || path === '/battle-viewer.js' || path === '/frontline-demo' || battleRender) {
+    if (mapPage || path === '/battle-viewer.js' || battleRender) {
       mapBase.prewarm();
     }
 
-    const name = aliases[path] || decodeURIComponent(path.slice(1));
+    const name = mapPage ? 'index.html' : decodeURIComponent(path.slice(1));
     const target = resolve(WEB, name);
     if (relative(WEB, target).startsWith('..')) {
       json(res, 403, { error: 'Invalid path' });

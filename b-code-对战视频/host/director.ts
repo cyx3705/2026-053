@@ -1682,7 +1682,6 @@ function rosterCountryId(country:string){
    width:this.previewWidth,
    height:this.previewHeight,
    overlay:overlayOverride??this.defaultOverlay,
-   showArrows:false,
    displayQuality:1
   };
  }
@@ -2056,16 +2055,17 @@ function rosterCountryId(country:string){
   mapMarker?:MapMarkerOption;
   overlay?:boolean;
   includeImage?:boolean;
-  showArrows?:boolean;
  }){
   return this.runLocked(async()=>{
    if(this.arbitrationSession)throw Error('请先确认或取消仲裁');
    if(params.duration!==undefined&&(!Number.isFinite(params.duration)||params.duration<=0))throw Error('duration must be > 0');
+   if(params.scenario!==undefined&&params.scenario!=='peacetime')throw Error('仅支持 peacetime 场景');
    const explicitPeacetime=params.scenario==='peacetime'||(Array.isArray(params.red)&&!params.red.length&&Array.isArray(params.blue)&&!params.blue.length);
    const pending=!explicitPeacetime&&[params.red,params.blue,params.attacker,params.defender,params.scenario].every(v=>v===undefined)?this.pendingFactions:undefined;
    if(pending&&(!pending.red.length||!pending.blue.length))throw Error('开战前请给红蓝双方各指定至少一个国家');
    const redList=explicitPeacetime?[]:pending?.red??(params.red?.length?params.red:(params.attacker?[params.attacker]:[]));
    const blueList=explicitPeacetime?[]:pending?.blue??(params.blue?.length?params.blue:(params.defender?[params.defender]:[]));
+   if(!explicitPeacetime&&(!redList.length||!blueList.length))throw Error('请给红蓝双方各指定至少一个国家，或开启战前态势');
    const musicSeqBox={n:this.seq};
    const resolvedMusic=await this.resolveAndValidateMusicInputs(params.music,0,musicSeqBox);
    const page=await this.ensureSession();
@@ -2074,9 +2074,9 @@ function rosterCountryId(country:string){
    if(params.overlay!==undefined)this.defaultOverlay=params.overlay;
    const factionMeta=explicitPeacetime
     ? {scenario:'peacetime' as const}
-    : redList.length>0&&blueList.length>0
-     ? (redList.length>1||blueList.length>1?{factions:{red:redList,blue:blueList}}:{pair:[redList[0],blueList[0]] as [string,string]})
-     : {scenario:params.scenario||'austria-hungary-blank'};
+    : redList.length>1||blueList.length>1
+     ? {factions:{red:redList,blue:blueList}}
+     : {pair:[redList[0],blueList[0]] as [string,string]};
    let trafficRevision:string|undefined;
    if(explicitPeacetime||(redList.length&&blueList.length)){
     const latest=await readFile(join(DATA,'交通场/latest.json'),'utf8').catch((error:NodeJS.ErrnoException)=>{
@@ -2207,7 +2207,6 @@ function rosterCountryId(country:string){
   seekTo?:number;
   rewindTo?:number;
   overlay?:boolean;
-  showArrows?:boolean;
  }={}){
   return this.runLocked(async()=>{
    const previousPage=this.page;
@@ -2490,7 +2489,6 @@ function rosterCountryId(country:string){
   silent?:boolean;
   allowZeroEvents?:boolean;
   overlay?:boolean;
-  showArrows?:boolean;
   includeImage?:boolean;
   imageFormat?:'jpeg'|'png';
  }){

@@ -186,7 +186,6 @@ export class UnifiedNomosMcp {
     ...(args?.start!==undefined?{start:args.start}:{}),
     ...(args?.duration!==undefined?{duration:args.duration}:{}),
     ...(args?.skipIntro!==undefined?{skipIntro:args.skipIntro}:{}),
-    view:{...previous.view,showArrows:false},
     ...(args?.resume!==undefined?{resume:args.resume}:{}),
     ...(args?.generateCover!==undefined?{generateCover:args.generateCover}:{}),
     ...(args?.coverMode?{coverMode:args.coverMode}:{})

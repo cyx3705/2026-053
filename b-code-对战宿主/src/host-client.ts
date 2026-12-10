@@ -8,7 +8,6 @@ import {HOST,LAUNCHER,ROOT,RUNTIME} from './paths.js';
 export interface HostHealth {
  engine:string;
  version?:string;
- mode:string;
  instance:string;
  pid:number;
  root:string;
@@ -46,7 +45,7 @@ export async function fetchHostHealth(url:string,timeoutMs=1200):Promise<HostHea
 /** Connect to the workspace's running Nomos host when healthy, or boot a managed ephemeral one. */
 export async function ensureHostHandle(preferredUrl=process.env.NOMOS_URL||'http://127.0.0.1:8053'):Promise<HostHandle>{
  const h=await fetchHostHealth(preferredUrl);
- if(h&&h.engine==='Nomos Battle Host'&&h.root===ROOT&&h.mode==='full'){
+ if(h&&h.engine==='Nomos Battle Host'&&h.root===ROOT){
   return{url:preferredUrl,owned:false,async close(){}};
  }
  const port=await findFreePort();
@@ -56,7 +55,7 @@ export async function ensureHostHandle(preferredUrl=process.env.NOMOS_URL||'http
   cwd:ROOT,
   windowsHide:true,
   stdio:['ignore','ignore','pipe'],
-  env:{...process.env,NOMOS_PORT:String(port),NOMOS_FRONTLINE:'0'}
+  env:{...process.env,NOMOS_PORT:String(port)}
  });
  proc.stderr?.on('data',b=>process.stderr.write('[nomos-host] '+b.toString()));
  let instance='';

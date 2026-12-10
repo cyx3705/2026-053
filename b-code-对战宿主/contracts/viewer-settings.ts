@@ -1,5 +1,5 @@
 import type {ViewSettings} from './index.js';
-import {economyOverlaySetting,viewerHistoricalSettings,waterOverlaySetting} from './panel.js';
+import {viewerHistoricalSettings} from './panel.js';
 
 export const DEFAULT_TERRAIN_LAYERS={heightOverlay:true,landscapeOverlay:true} as const;
 
@@ -9,24 +9,7 @@ export function viewerSettingsToView(saved:Record<string,unknown>|null|undefined
  const num=(k:string,min:number,max:number)=>{const v=saved[k];return typeof v==='number'&&Number.isFinite(v)&&v>=min&&v<=max?v:undefined;};
  const bool=(k:string)=>typeof saved[k]==='boolean'?(saved[k] as boolean):undefined;
  const layers:Record<string,boolean>={};
- for(const k of ['borders','cities','heightOverlay','landscapeOverlay','frontfieldOverlay','trafficOverlay']){const b=bool(k);if(b!==undefined)layers[k]=b;}
- let layer=saved.layer;
- const boundary=bool('boundaryOverlay');
- if(boundary!==undefined||layer==='boundary')layers.boundaryOverlay=boundary??true;
- if(layer==='boundary')layer='background';
- const frontfield=bool('frontfieldOverlay');
- if(frontfield!==undefined||layer==='frontfield')layers.frontfieldOverlay=frontfield??true;
- if(layer==='frontfield')layer='background';
- const water=waterOverlaySetting(layer,saved);
- if(water!==undefined)layers.waterOverlay=water;
- const economy=economyOverlaySetting(layer,saved);
- if(economy!==undefined)layers.economyOverlay=economy;
- if(layer==='economy')layer='background';
- if(layer==='coast')layer='background';
- if(layer==='height'||layer==='landscape'){
-  layers[layer==='height'?'heightOverlay':'landscapeOverlay']=true;
-  layer='background';
- }
+ for(const k of ['borders','cities','heightOverlay','landscapeOverlay','boundaryOverlay','waterOverlay','economyOverlay','frontfieldOverlay','trafficOverlay']){const b=bool(k);if(b!==undefined)layers[k]=b;}
  const range=num('bendStrength',0,4);
  const intensity=num('fractalIntensity',0,2);
  const sourceStrength=num('sourceStrength',0,1);
@@ -62,7 +45,6 @@ export function viewerSettingsToView(saved:Record<string,unknown>|null|undefined
   ...(contourDetail!==undefined?{contourDetail}:{}),
   ...(terrainFractal!==undefined?{terrainFractal}:{}),
   ...(phaseShift!==undefined?{phaseShift}:{}),
-  ...(typeof layer==='string'?{layer}:{}),
   ...(typeof saved.frontLayer==='string'?{frontLayer:saved.frontLayer}:{}),
   ...(glowStyle!==undefined?{glowStyle}:{}),
   ...(situationStyle!==undefined?{situationStyle}:{})

@@ -14,8 +14,8 @@ const political=new Map([['faction',battleMcpCommands.faction],['peace',battleMc
 const replacement=new Set(['nomos_start_battle','nomos_resume_battle']);
 const rounds=new Set<string>([battleMcpCommands.orders,battleMcpCommands.timeline]);
 const simulationTextOnly=new Set<string>([...replacement,...rounds]);
-const sceneTools=new Set([...replacement,...rounds,...political.values(),'nomos_direct_annex','nomos_split_country','nomos_set_capital','nomos_merge_countries','nomos_arbitrate','nomos_continue_battle','nomos_set_bgm','nomos_write_chronicle','nomos_set_country_color','nomos_undo_round']);
-const politicalTools=new Set([...political.values(),'nomos_direct_annex','nomos_split_country','nomos_set_capital','nomos_merge_countries','nomos_arbitrate','nomos_continue_battle']);
+const sceneTools=new Set([...replacement,...rounds,...political.values(),'nomos_direct_annex','nomos_split_country','nomos_set_capital','nomos_merge_countries','nomos_continue_battle','nomos_set_bgm','nomos_write_chronicle','nomos_set_country_color','nomos_undo_round']);
+const politicalTools=new Set([...political.values(),'nomos_direct_annex','nomos_split_country','nomos_set_capital','nomos_merge_countries','nomos_continue_battle']);
 
 export class LiveSession {
  handlesTool(name:string){
@@ -48,17 +48,6 @@ export class LiveSession {
   res.write(header);res.write(field);
   if(history){res.write(historyKey);res.write(history);}
   res.end('}');
- }
- mapFor(knownHistory:string|null,session:string|null){
-  const map={...this.state,geometryId:this.geometryId,field:this.field};
-  if(this.history===undefined)return map;
-  if(knownHistory===null){
-   // Older viewers read one self-contained JSON object from field.
-   if(this.history!=='{}')map.field=this.field.slice(0,-1)+','+this.history.slice(1);
-   return map;
-  }
-  const cached=session===this.session&&knownHistory===String(this.historyId);
-  return {...map,historyId:this.historyId,history:cached?undefined:this.history};
  }
  private cameras=new Map<number,Camera>();
  private viewers=new Map<ServerResponse,{frames:boolean;lastEvent:number;lastSession?:string}>();
@@ -223,7 +212,7 @@ export class LiveSession {
     const contentEdited=edited&&this.edits.slice(before).some(edit=>edit.action!=='pause');
     if(!stale){
      if(beforeRound&&!contentEdited&&this.director.roundSnapshot!==previousSnapshot)this.undoFrame={...beforeRound,revision:this.revision};
-     else if(!edited&&args.action==='status'&&[battleMcpCommands.faction,'nomos_arbitrate'].includes(name)&&this.undoFrame)this.undoFrame.revision=this.revision;
+     else if(!edited&&args.action==='status'&&name===battleMcpCommands.faction&&this.undoFrame)this.undoFrame.revision=this.revision;
      else{this.undoFrame=undefined;this.director.forgetRound?.();}
     }
     this.phase='waiting';

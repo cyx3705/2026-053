@@ -1,7 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [ValidateRange(1024, 65535)][int]$Port = 8053,
-    [switch]$FrontlineOnly
+    [ValidateRange(1024, 65535)][int]$Port = 8053
 )
 $ErrorActionPreference = 'Stop'
 $nomosRoot = Split-Path -Parent $PSScriptRoot
@@ -19,7 +18,6 @@ try {
     & npm.cmd run build
     if ($LASTEXITCODE) { throw 'TS build failed' }
     $nomosArgs = @((Join-Path $PSScriptRoot 'dist/cli.js'), 'start', '--port', "$Port")
-    if ($FrontlineOnly) { $nomosArgs += '--frontline-only' }
     & node @nomosArgs
     if ($LASTEXITCODE) { throw 'Host startup failed' }
 } finally {

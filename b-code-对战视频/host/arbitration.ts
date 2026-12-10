@@ -89,7 +89,6 @@ class GeometryWorker {
 }
 
 type Draft={
- script:BattleScript;
  state:ArbitrationState;
  worker?:GeometryWorker;
  startWorker:(opts?:{timeoutMs?:number;signal?:AbortSignal},front?:{frontline:Point[];occupation?:FrozenOccupationField})=>Promise<{worker:GeometryWorker;result:ArbitrationState}>;
@@ -99,7 +98,7 @@ type Draft={
 
 export class ArbitrationSessions {
  private sessions=new Map<string,Draft>();
- private lastClosed?:Pick<Draft,'script'|'state'>;
+ private lastClosed?:ArbitrationState;
  private politicalWorker?:GeometryWorker;
  private politicalQueue=Promise.resolve();
  constructor(private origin:string,private timeoutMs=DEFAULT_ARBITRATION_TIMEOUT_MS,private topology?:LoadTopology){}
@@ -107,7 +106,7 @@ export class ArbitrationSessions {
   if(sessionId){
    const entry=this.sessions.get(sessionId);
    if(entry){entry.worker?.close();this.sessions.delete(sessionId);}
-   if(this.lastClosed?.state.session===sessionId)this.lastClosed=undefined;
+   if(this.lastClosed?.session===sessionId)this.lastClosed=undefined;
    return;
   }
   this.close();
@@ -139,7 +138,7 @@ export class ArbitrationSessions {
   return next;
  }
  async execute(cmd:(Omit<ArbitrationCommand,'action'> & {
-  action:ArbitrationCommand['action']|'open';
+  action:ArbitrationCommand['action'];
   closeReceipt?:boolean;
   script?:BattleScript;
   time?:number;
@@ -223,17 +222,16 @@ export class ArbitrationSessions {
     pair,
     time:cmd.time
    };
-   if(immediatelyConfirmed)this.lastClosed={script,state};
-   else this.sessions.set(state.session,{script,state,worker:started?.worker,startWorker,busy:false,hydrate});
+   if(immediatelyConfirmed)this.lastClosed=state;
+   else this.sessions.set(state.session,{state,worker:started?.worker,startWorker,busy:false,hydrate});
    return shared?{...state,preview:statusQuoPreview(state.time,pair,factions),frozenRef:cmd.frozenRef}:state;
   }
   const entry=this.sessions.get(cmd.session||'');
   if(!entry){
    const closed=this.lastClosed;
-   if(closed&&closed.state.session===cmd.session){
-    if(cmd.action==='open')return closed;
-    if(cmd.action==='status')return cmd.since===closed.state.revision?{revision:closed.state.revision}:closed.state;
-    if(cmd.action==='confirm'&&closed.state.phase==='confirmed'&&!cmd.closeReceipt)return closed.state;
+   if(closed&&closed.session===cmd.session){
+    if(cmd.action==='status')return cmd.since===closed.revision?{revision:closed.revision}:closed;
+    if(cmd.action==='confirm'&&closed.phase==='confirmed'&&!cmd.closeReceipt)return closed;
    }
    throw Error('找不到仲裁草案，请使用开始仲裁返回的 session');
   }
@@ -248,7 +246,6 @@ export class ArbitrationSessions {
    }
    return entry.worker;
   };
-  if(cmd.action==='open')return {state:s,script:entry.script};
   if(cmd.action==='status')return cmd.since===s.revision?{revision:s.revision}:s;
   if(cmd.action==='hit'){
    if(entry.busy||s.phase!=='draft'||cmd.revision!==s.revision)throw Error('草案已更新，请重新点选');
@@ -284,7 +281,7 @@ export class ArbitrationSessions {
      s.preview={time:s.time,pair:s.pair,borders:[[],[]],claims:[]};
     }
     this.sessions.delete(s.session);
-    this.lastClosed={script:entry.script,state:s};
+    this.lastClosed=s;
    }else if(cmd.action==='candidates'){
     await getWorker();
    }else if(cmd.action==='preview'||cmd.action==='annex'||cmd.action==='fill_enclaves'){

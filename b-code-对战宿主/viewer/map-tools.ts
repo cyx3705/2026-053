@@ -34,7 +34,7 @@ export function createMapTools(snapshot:()=>ViewerSnapshot,execute:(command:Pane
   const minY=bounds?.minYear??0,maxY=bounds?.maxYear??2000;
   return {available,minY,maxY,currentYear:s.settings.regionYear,
    currentMonth:s.settings.regionYear*12,cameraInteracting:!!s.cameraInteracting,
-   disabled:s.settings.dataset!=='europe'||!s.gpu||!available||s.combat.active||minY===maxY};
+   disabled:!s.gpu||!available||s.combat.active||minY===maxY};
  }
  let playing=false,speedIdx=SPEEDS.findIndex(speed=>speed.rate===20),rafId=0,lastTick=0,stepAccum=0;
  let seeking:TimelinePosition|null=null,queued:TimelinePosition|null=null;
@@ -248,8 +248,8 @@ export function createMapTools(snapshot:()=>ViewerSnapshot,execute:(command:Pane
  });
  document.addEventListener('visibilitychange',()=>{lastTick=0;});
  function refresh(){
-  const s=snapshot(),real=s.settings.dataset==='europe',isGlobe=s.settings.projection==='globe'&&real&&s.gpu;
- for(const {key,widget} of bindings){widget.sync(s.settings[key],((key==='economyOverlay'||TERRAIN_DETAIL_KEYS.some(detail=>detail===key))&&(!real||!s.gpu))||((key==='waterOverlay'||key==='trafficOverlay')&&(!real||!s.waterOverlayAvailable))||((key==='heightOverlay'||key==='landscapeOverlay'||key==='frontfieldOverlay')&&(!real||!s.gpu))||(!real&&['borders','cities','displayQuality','projection','globeLighting','globeAtmosphere','globePitch','sunLon'].includes(key))||(!s.gpu&&['projection','globeLighting','globeAtmosphere','globePitch','sunLon'].includes(key))||(!isGlobe&&['globeLighting','globeAtmosphere','globePitch','sunLon'].includes(key))||(isGlobe&&key==='sunLon'&&s.settings.globeLighting!=='solar'));}
+  const s=snapshot(),isGlobe=s.settings.projection==='globe'&&s.gpu;
+ for(const {key,widget} of bindings){widget.sync(s.settings[key],((key==='economyOverlay'||TERRAIN_DETAIL_KEYS.some(detail=>detail===key))&&!s.gpu)||((key==='waterOverlay'||key==='trafficOverlay')&&!s.waterOverlayAvailable)||((key==='heightOverlay'||key==='landscapeOverlay'||key==='frontfieldOverlay')&&!s.gpu)||(!s.gpu&&['projection','globeLighting','globeAtmosphere','globePitch','sunLon'].includes(key))||(!isGlobe&&['globeLighting','globeAtmosphere','globePitch','sunLon'].includes(key))||(isGlobe&&key==='sunLon'&&s.settings.globeLighting!=='solar'));}
   const rb=timelineBounds(s),tlDisabled=rb.disabled,maxY=rb.maxY;
   if(tlDisabled){stop();queued=null;speedMenu.hidePopover();}
   timelineStatus.hidden=rb.available&&!draggingYear;

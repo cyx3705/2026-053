@@ -42,7 +42,7 @@ export function temperatureRange(change:(key:'frontTemperature'|'frontTemperatur
 }
 
 // Presentation shared by the viewer and host; state stays with the viewer.
-export function controlWidget(c:Control,change:(value:string|number|boolean)=>void){
+export function controlWidget(c:Control<string>,change:(value:string|number|boolean)=>void){
  const element=document.createElement('div');element.className='control-widget '+c.kind;
  const title=document.createElement('span');title.className='control-title';title.textContent=c.label;
  const choices:HTMLButtonElement[]=[];
@@ -80,7 +80,7 @@ export function controlWidget(c:Control,change:(value:string|number|boolean)=>vo
  if(c.help)element.title=c.help;
  function paint(value:string|number|boolean){
   if(!valEl)return;
-  const v=Number(value),text=c.key==='frontSurgeKm'?(v>=101?'不限':v+' 公里'):c.key==='frontSpeed'?v.toFixed(2)+'×':c.key==='sourceStrength'?Math.round(v*100)+'%':c.key==='regionYear'?`公元 ${Math.round(v)} 年`:c.key==='boundaryYear'||c.key==='boundaryScale'?String(v):v.toFixed(2);
+  const v=Number(value),text=c.key==='frontSurgeKm'?(v>=101?'不限':v+' 公里'):c.key==='frontSpeed'?v.toFixed(2)+'×':c.key==='sourceStrength'?Math.round(v*100)+'%':c.key==='regionYear'?`公元 ${Math.round(v)} 年`:c.key==='battleTime'?v.toFixed(1):v.toFixed(2);
   valEl.textContent=text;
   const min=Number(input!.min),max=Number(input!.max);
   element.style.setProperty('--fill',(max===min?100:Math.max(0,Math.min(100,(v-min)/(max-min)*100)))+'%');

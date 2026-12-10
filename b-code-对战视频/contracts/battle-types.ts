@@ -182,7 +182,6 @@ export type WorkerOutput = RenderedMessage | ColorsMessage | { type: 'ready' } |
 declare global {
   interface Window {
     nomos: any;
-    nomosFront: any;
     nomosRender: VideoRenderAPI & Partial<RenderAPI>;
   }
 }
