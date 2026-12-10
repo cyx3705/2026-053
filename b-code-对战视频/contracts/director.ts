@@ -1,4 +1,5 @@
 import type {BattleCameraKeyframe,BattleChronicleEvent,BattleOrderEntry,BattleScript,BattleSituationEntry,BattleTelemetry} from './battle-script.js';
+import type {CityAttackLayout} from './battle-types.js';
 import type {Bounds,FrameConfig,Point} from '../../b-code-对战宿主/contracts/index.js';
 import type {VideoRenderAPI} from '../../b-code-对战宿主/contracts/video-mode.js';
 
@@ -13,32 +14,24 @@ export interface DirectorAdvance {
  stopOnCityCapture?:boolean;
  untilTargets?:Array<{id?:string;point:Point;side:'red'|'blue';label?:string}>;
 }
-export interface CityAdvancePlan {
+export const CITY_ATTACK_PRESSURE=78;
+
+export interface CityAttackPlan {
  city:{name:string;zhName?:string;world:Point};
  side:'red'|'blue';
  actor:string;
  point:Point;
- target:Point;
- pressure:number;
- duration:number;
- untilTarget?:boolean;
- guaranteed?:boolean;
  sectorMetres:number;
- frontDistanceKm:number;
- maxFrontDistanceKm:number;
- cityWaypoints?:Point[];
+ cityAttackLayout:CityAttackLayout;
 }
-/** The editable script command emitted by a city pick or a director's cityAdvances entry. */
-export function cityPressureOrder(plan:CityAdvancePlan){
+export function cityAttackOrder(plan:CityAttackPlan){
  return {
-  kind:'pressure' as const,actor:plan.actor,side:plan.side,point:plan.point,target:plan.target,
-  pressure:plan.pressure,duration:plan.duration,
-  ...(plan.untilTarget?{untilTarget:true}:{}),
-  ...(plan.guaranteed?{guaranteed:true}:{}),
+  kind:'pressure' as const,actor:plan.actor,side:plan.side,point:plan.point,target:plan.city.world,
+  pressure:CITY_ATTACK_PRESSURE,duration:300,untilTarget:true,guaranteed:true,
   sectorMetres:plan.sectorMetres,
   cityPush:true as const,
-  ...(plan.cityWaypoints?{cityWaypoints:plan.cityWaypoints}:{}),
-  caption:`向${plan.city.zhName||plan.city.name}周围施压推进`
+  cityAttackLayout:plan.cityAttackLayout,
+  caption:`进攻${plan.city.zhName||plan.city.name}`
  } satisfies Omit<BattleOrderEntry,'id'|'time'>;
 }
 export type CountryColorInput={country:string;color:[number,number,number];time?:number;title?:string;text?:string;freeze?:boolean};
@@ -74,7 +67,7 @@ export interface DirectorController {
  rewindTo(time:number,config:FrameConfig):Promise<BattleTelemetry>;
  trimCurrentReplay?(time:number,config:FrameConfig):Promise<BattleTelemetry|null>;
  issueOrders(orders:BattleOrderEntry[],config:FrameConfig):Promise<{telemetry:BattleTelemetry;resolvedCount:number}>;
- planCityAdvance?(input:{city:string;pickedWorld?:Point;side?:'red'|'blue';duration?:number;pressure?:number;maxDistanceKm?:number;allowDistant?:boolean;guaranteed?:boolean;untilTarget?:boolean;staged?:boolean}):Promise<CityAdvancePlan>;
+ planCityAttack(input:{city:string;pickedWorld?:Point;side?:'red'|'blue'}):Promise<CityAttackPlan>;
  planPincer?(input:{point:Point;side?:'red'|'blue';pressure?:number;duration?:number}):Promise<{side:'red'|'blue';actor:string;target:Point;pressure:number;duration:number;items:Array<{point:Point;target:Point;startOffset:number;duration:number;pressure:number}>}>;
  applyDynamics(dynamics:NonNullable<DirectorAdvance['dynamics']>):Promise<BattleTelemetry>;
  writeSituation(entry:BattleSituationEntry|BattleSituationEntry[],config?:FrameConfig):Promise<BattleTelemetry>;
@@ -90,7 +83,6 @@ export interface BattleGuidance {
  scaleAttenuation?:number;
  pressureSpeedMultiplier?:number;
  encirclementJudgmentKm?:number;
- maxCityAdvanceKm?:number;
  pressureRange:[number,number];
  recommendedProbePressure0to100:[number,number];
  recommendedSteadyPressure0to100:[number,number];

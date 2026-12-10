@@ -281,6 +281,18 @@ export class LiveSession {
    const result=this.tool(battleMcpCommands.timeline,{stepMode:'next_event',allowZeroEvents:true,includeImage:false,expectedRevision:this.revision},true).then(()=>({id,action,time:this.time,revision:this.revision,description:'播放至决策点'}));
    this.receipts.set(id,result);return result;
   }
+  if(action===battleMcpCommands.orders){
+   if(!this.cameras.has(input.frame))throw Error('画面已过期，请在当前帧重试');
+   const city=typeof args.city==='string'?args.city.trim():'';
+   if(!city)throw Error('请选择要进攻的城市');
+   const title=`进攻${city}`;
+   const result=this.tool(action,{attacks:[{city,title,pickedWorld:args.pickedWorld}],expectedRevision:this.revision,autoRebase:false},true).then(reply=>{
+    const info=JSON.parse(reply.content[0].text);
+    if(info.live?.stopReason==='state_changed')throw Error('共享战局版本已变化，请在当前画面重新选择城市');
+    return {id,action,time:this.time,revision:this.revision,description:title};
+   });
+   this.receipts.set(id,result);return result;
+  }
   const draftCoordinates=action==='arbitration'&&['hit','counties','preview'].includes(args.action)&&
    typeof args.session==='string'&&Number.isSafeInteger(args.revision);
   const camera=this.cameras.get(input.frame);
@@ -296,9 +308,10 @@ export class LiveSession {
    const orders=args.items.map((item:any)=>{
     if(!['attack','defend','pressure','encircle'].includes(item.kind))throw Error('未知地图指令');
     const out:any={kind:item.kind};
+    const isPoint=(xy:unknown)=>Array.isArray(xy)&&xy.length===2&&xy.every(n=>Number.isFinite(n)&&Math.abs(n)<=2.1e7);
     for(const key of ['point','target','from','to'])if(item[key]!==undefined){
      const xy=item[key];
-     if(!Array.isArray(xy)||xy.length!==2||!xy.every((n:any)=>Number.isFinite(n)&&Math.abs(n)<=2.1e7))throw Error('无效地图坐标');
+     if(!isPoint(xy))throw Error('无效地图坐标');
      out[key]=xy;
     }
     for(const key of ['pressure','duration','sectorMetres','pressureGroundMetresPerSecond','startOffset']){
@@ -328,23 +341,6 @@ export class LiveSession {
    const side=args.side==='red'||args.side==='blue'?args.side:undefined;
    const actor=typeof args.actor==='string'?args.actor:undefined;
    apply=()=>this.director.drawOrders([{kind:args.kind,from,to,side,actor}]);
-  }else if(action==='city_advance'){
-   if(typeof args.city!=='string'||!args.city.trim())throw Error('请输入目标城市名，例如：推进到波兹南');
-   if(args.pickedWorld!==undefined&&(!Array.isArray(args.pickedWorld)||args.pickedWorld.length!==2||
-    !args.pickedWorld.every((n:unknown)=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=2.1e7)))throw Error('无效的城市位置');
-   description='城市周围施压 → '+args.city.trim();
-   apply=async()=>{
-    const r=await this.director.advanceCityOrder({
-     city:args.city,
-     pickedWorld:args.pickedWorld,
-     ...(args.side==='red'||args.side==='blue'?{side:args.side}:{}),
-     ...(typeof args.duration==='number'&&Number.isFinite(args.duration)?{duration:args.duration}:{}),
-     ...(typeof args.pressure==='number'&&Number.isFinite(args.pressure)?{pressure:args.pressure}:{})
-    });
-    value=r;
-    description=`城市周围施压 → ${r.cityLabel} (${r.frontDistanceKm}km)`;
-    detail=`已向「${r.cityLabel}」施加周围向心压力（距战线 ${r.frontDistanceKm} km）`;
-   };
   }else if(action==='situation'){
    const hasTitle=typeof args.title==='string'&&args.title.trim();
    const hasText=typeof args.text==='string'&&args.text.trim();

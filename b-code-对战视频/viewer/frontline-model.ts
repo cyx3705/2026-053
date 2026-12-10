@@ -1,6 +1,7 @@
 import {computeAdaptiveSurgeKm,computeGeographicDistanceMetres,geographicLatitudeScale} from '../contracts/battle-script.js';
 import type {CudaSubsteps,SubstepResult} from './frontline-cuda.js';
-import type {CityAttackArrow,GridModel,GridSnapshot,Drive,SnapshotDrive} from '../contracts/battle-types.js';
+import {CITY_ATTACK_ARROW_FADE,CITY_ATTACK_ARROW_HOLD,type CityAttackArrow,type CityAttackBranchProgress,type CityAttackHold,type CityAttackPath,type GridModel,type GridSnapshot,type Drive,type SnapshotDrive} from '../contracts/battle-types.js';
+import {createCityAttackPlanner} from './city-attack-layout.js';
 import {protectedPocketComponents} from './pocket-geography.js';
 import {analyzeFrontlineComponents,propagateFrontlineComponents} from './front-components.js';
 /* Authoritative grid solver. Rendering is a pure read-only transform. */
@@ -23,6 +24,9 @@ export function thermalWeight(x:number,y:number,seed:number){
  return (top*(1-v)+bottom*v)**4;
 }
 export type LocalDrive = {actor:number;cos:number;sin:number;spatial:Float32Array;w:number;pressureResistance?:boolean};
+type SeaLanding={idx:number;gx:number;gy:number;time:number};
+type CityAttackRoute={path:CityAttackPath;corridor:{cos:number;sin:number;spatial:Float32Array};landing?:SeaLanding};
+type CityAttackBranch=Omit<CityAttackBranchProgress,'active'>&{route?:CityAttackRoute};
 
 // Spatial weights are immutable for the lifetime of each drive. Index only the
 // nonempty 32-cell blocks; rebuild their ordered drive lists when membership changes.
@@ -118,6 +122,9 @@ class FrontModel{
  declare snapshots: Map<number,GridSnapshot>;
  declare spatial: Float32Array[];
  declare citySpatial: ({cos:number;sin:number;spatial:Float32Array}[]|null)[];
+ private cityAttacks=new Map<number,{branches:CityAttackBranch[];retryAt:number;cityReached:boolean}>();
+ private cityAttackScopes=new Map<number,Uint8Array>();
+ private cityAttackHolds:{hold:CityAttackHold;corridor:CityAttackRoute['corridor']}[]=[];
  declare tick: number;
  declare time: number;
  declare w: number;
@@ -167,7 +174,7 @@ class FrontModel{
   }
   this.reinitDist=new Float32Array(this.n);this.arrowShield=new Float32Array(this.n);
   this.spatial=m.drives.map((c,idx)=>c.cityPush?new Float32Array(0):this.driveWeights(c,idx));
-  this.citySpatial=m.drives.map(c=>c.cityPush&&!c.cityAttackStage?this.cityDriveSectors(c):null);
+  this.citySpatial=m.drives.map(c=>c.cityPush&&!c.cityAttack?this.cityDriveSectors(c):null);
   this.syncDriveMeta();
   this.heatWeight=new Float32Array(this.n);this.heatS=new Float32Array(this.n);this.heatC=new Float32Array(this.n);
   this.cityMask=new Uint8Array(this.n);
@@ -292,7 +299,7 @@ class FrontModel{
    const c=drives[j],rad=c.headingDegrees*Math.PI/180,ca=Math.cos(rad),sa=Math.sin(rad);
    this.driveCos[j]=ca;this.driveSin[j]=sa;this.driveActor[j]=redSet.has(c.actor)?1:-1;this.driveDefend[j]=c.kind==='defend'?1:0;
    this.driveOriginIdx[j]=-1;
-   if(this.driveDefend[j])continue;
+   if(this.driveDefend[j]||c.cityAttack)continue;
    const isCityTarget=Boolean(c.cityPush&&c.targetX!==undefined&&c.targetY!==undefined);
    if(!c.lengthMetres&&!isCityTarget)continue;
    const ox=isCityTarget&&c.launchX!==undefined?c.launchX:c.x;
@@ -371,6 +378,7 @@ class FrontModel{
   return v;
  }
  cityDriveSectors(c:Drive){
+  if(c.cityAttack)return [this.cityAttackCorridor(c)];
   const w=this.w,h=this.h,metric=this.data.metric,b0=this.data.bounds[0],b3=this.data.bounds[3];
   const sx=this.dx*metric,sy=this.dy*metric,dom=this.domain;
   const R=Math.max(this.cell*3,c.sectorMetres),outerStart=R*0.78,outerEnd=R*1.32,pad=outerEnd*metric;
@@ -435,11 +443,48 @@ class FrontModel{
   }
   return out;
  }
- addDrive(c:Drive){const idx=this.data.drives.length;this.data.drives.push(c);this.spatial.push(c.cityPush?new Float32Array(0):this.driveWeights(c,idx));this.citySpatial.push(c.cityPush&&!c.cityAttackStage?this.cityDriveSectors(c):null);this.syncDriveMeta();for(const tick of this.snapshots.keys())if(tick*this.data.dt>=c.start-1e-8)this.snapshots.delete(tick);}
+ private cityAttackCorridor(c:Drive,coverageMetres=0,scope?:Uint8Array){
+  const {bounds,metric}=this.data;
+  const sx=this.dx*metric,sy=this.dy*metric;
+  const lx=c.launchX??c.x,ly=c.launchY??c.y;
+  const vx=c.x-lx,vy=c.y-ly,len=Math.hypot(vx,vy);
+  const heading=len?Math.atan2(vy,vx):c.headingDegrees*Math.PI/180;
+  const cos=Math.cos(heading),sin=Math.sin(heading);
+  const cell=Math.max(sx,sy),radius=Math.max(coverageMetres,Math.min(cell*3.2,Math.max(cell*1.6,c.sectorMetres*metric)));
+  const widthScale=1.875*(c.cityAttack?.lateralScale??1);
+  const padX=radius*Math.hypot(cos,sin*widthScale);
+  const padY=radius*Math.hypot(sin,cos*widthScale);
+  const gx0=Math.max(0,Math.floor((Math.min(lx,c.x)-padX-bounds[0])/sx));
+  const gx1=Math.min(this.w-1,Math.ceil((Math.max(lx,c.x)+padX-bounds[0])/sx));
+  const gy0=Math.max(0,Math.floor((bounds[3]-Math.max(ly,c.y)-padY)/sy));
+  const gy1=Math.min(this.h-1,Math.ceil((bounds[3]-Math.min(ly,c.y)+padY)/sy));
+  const spatial=new Float32Array(this.n);
+  for(let gy=gy0;gy<=gy1;gy++){
+   const y=bounds[3]-gy*sy-ly;
+   for(let gx=gx0;gx<=gx1;gx++){
+    const i=gy*this.w+gx;
+    if(!this.domain[i]||(scope&&!scope[i]))continue;
+    const x=bounds[0]+gx*sx-lx;
+    const along=x*cos+y*sin,across=y*cos-x*sin;
+    const lateral=Math.abs(across)/widthScale;
+    const distance=Math.hypot(Math.max(0,-along,along-len),lateral);
+    if(distance<radius){
+     const weight=1-smooth((distance-cell*.7)/(radius-cell*.7));
+     const flank=lateral/(distance||1);
+     spatial[i]=weight+(Math.sqrt(weight)-weight)*.5*flank;
+    }
+   }
+  }
+  return {cos,sin,spatial};
+ }
+ addDrive(c:Drive){const idx=this.data.drives.length;this.data.drives.push(c);this.spatial.push(c.cityPush?new Float32Array(0):this.driveWeights(c,idx));this.citySpatial.push(c.cityPush&&!c.cityAttack?this.cityDriveSectors(c):null);this.syncDriveMeta();for(const tick of this.snapshots.keys())if(tick*this.data.dt>=c.start-1e-8)this.snapshots.delete(tick);}
  truncateDrivesAfter(t:number){
   this.data.drives=this.data.drives.filter(d=>d.start<t-1e-8);
   this.spatial=this.data.drives.map((c,idx)=>c.cityPush?new Float32Array(0):this.driveWeights(c,idx));
-  this.citySpatial=this.data.drives.map(c=>c.cityPush&&!c.cityAttackStage?this.cityDriveSectors(c):null);
+  this.citySpatial=this.data.drives.map(c=>c.cityPush&&!c.cityAttack?this.cityDriveSectors(c):null);
+  for(const j of this.cityAttacks.keys())if(j>=this.data.drives.length)this.cityAttacks.delete(j);
+  for(const j of this.cityAttackScopes.keys())if(j>=this.data.drives.length)this.cityAttackScopes.delete(j);
+  this.cityAttackHolds=this.cityAttackHolds.filter(({hold})=>hold.driveIndex<this.data.drives.length);
   this.counterBuilt=new Uint8Array(this.data.drives.length);
   this.syncDriveMeta();
   const cutoffTick=Math.ceil(t/this.data.dt-1e-8);
@@ -462,7 +507,7 @@ class FrontModel{
   this.snapshots.clear();
   this.reset();
  }
- reset(){this.phi=this.initial.slice();this.next=new Float32Array(this.n);this.changed=this.initialChanged?this.initialChanged.slice():new Float32Array(this.n).fill(-100);this.affected=this.initialAffected?this.initialAffected.slice():new Uint8Array(this.n);this.tick=this.epochStartTick;this.time=this.tick*this.data.dt;this.counterDrives=[];this.counterBuilt?.fill(0);this.pocketAge?.fill(0);this.nextPocketTick=0;this.nextSurgeTick=this.epochStartTick;this.pocketDrives=[];this.nextPocketDriveSeq=0;this.driveCompletedAt=new Float64Array(this.data.drives.length).fill(NaN);this.updateSurgeLimit();this.rebuildBand();}
+ reset(){this.phi=this.initial.slice();this.next=new Float32Array(this.n);this.changed=this.initialChanged?this.initialChanged.slice():new Float32Array(this.n).fill(-100);this.affected=this.initialAffected?this.initialAffected.slice():new Uint8Array(this.n);this.tick=this.epochStartTick;this.time=this.tick*this.data.dt;this.counterDrives=[];this.counterBuilt?.fill(0);this.pocketAge?.fill(0);this.nextPocketTick=0;this.nextSurgeTick=this.epochStartTick;this.pocketDrives=[];this.nextPocketDriveSeq=0;this.driveCompletedAt=new Float64Array(this.data.drives.length).fill(NaN);this.cityAttacks.clear();this.cityAttackScopes.clear();this.cityAttackHolds=[];this.updateSurgeLimit();this.rebuildBand();}
  captureSnapshot():GridSnapshot{
   const copyDrives=(drives:SnapshotDrive[])=>drives.map(({drive,actor,seedIdx,visualLen})=>({drive:{...drive},actor,seedIdx,visualLen}));
   return {
@@ -471,6 +516,9 @@ class FrontModel{
    pocketAge:this.pocketAge.slice(),nextPocketTick:this.nextPocketTick,
    pocketDrives:copyDrives(this.pocketDrives),nextPocketDriveSeq:this.nextPocketDriveSeq,
    driveCompletedAt:Array.from(this.driveCompletedAt),
+   cityAttacks:this.captureCityAttacks(),
+   ...(this.cityAttackScopes.size?{cityAttackScopes:Array.from(this.cityAttackScopes)}:{}),
+   cityAttackHolds:this.cityAttackHolds.map(({hold})=>hold),
    fieldStrength:this.data.dynamics.fieldStrength??1,
    temperatureStrength:this.data.dynamics.temperatureStrength??1,temperatureMin:this.data.dynamics.temperatureMin,surgeKm:this.data.dynamics.surgeKm,
    nextSurgeTick:this.nextSurgeTick,
@@ -506,6 +554,9 @@ class FrontModel{
     this.driveCompletedAt[i]=typeof v==='number'&&Number.isFinite(v)?v:NaN;
    }
   }
+  this.cityAttackScopes=new Map(s.cityAttackScopes);
+  this.restoreCityAttacks(s.cityAttacks);
+  this.restoreCityAttackHolds(s.cityAttackHolds);
   this.tick=tick;this.time=tick*this.data.dt;this.rebuildBand();
  }
  restore(t){
@@ -828,57 +879,195 @@ class FrontModel{
   }
   return false;
  }
- private cityAttackStageStart(index:number){
-  const drives=this.data.drives,c=drives[index],stage=c.cityAttackStage;
-  if(!stage?.index)return c.start;
-  const previous=drives[index-1]?.cityAttackStage;
-  const capturedAt=this.driveCompletedAt[index-1];
-  return previous?.orderId===stage.orderId&&previous.index===stage.index-1&&Number.isFinite(capturedAt)
-   ?Math.max(c.start,capturedAt):Infinity;
- }
  private cityAttackSuperseded(index:number,t:number){
   const drives=this.data.drives,c=drives[index];
-  const [x,y]=c.cityAttackStage?.objective??[c.targetX??c.x,c.targetY??c.y];
+  const x=c.targetX??c.x,y=c.targetY??c.y;
   for(let i=index+1;i<drives.length;i++){
-   const next=drives[i],stage=next.cityAttackStage;
-   if(!next.cityPush||stage?.index||next.targetX===undefined||next.targetY===undefined)continue;
-   if(this.driveActor[i]!==this.driveActor[index]||t<next.start||t>=next.start+next.duration)continue;
-   const [tx,ty]=stage?.objective??[next.targetX,next.targetY];
-   if(Math.hypot(tx-x,ty-y)<6000)return true;
+   const next=drives[i];
+   if(!next.cityPush||next.targetX===undefined||next.targetY===undefined)continue;
+   if(t<next.start)continue;
+   if(this.driveActor[i]!==this.driveActor[index]||t>=next.start+next.duration)continue;
+   if(Math.hypot(next.targetX-x,next.targetY-y)<6000)return true;
   }
   return false;
  }
- private updateCityAttackStages(t:number){
-  const drives=this.data.drives;
-  for(let j=0;j<drives.length;j++){
-   const c=drives[j],stage=c.cityAttackStage;
-   if(!stage||Number.isFinite(this.driveCompletedAt[j]))continue;
-   if(t>=c.start+c.duration){this.citySpatial[j]=null;continue;}
-   if(t<this.cityAttackStageStart(j))continue;
-   const actor=this.driveActor[j];
-   if(this.isTargetCaptured(c.x,c.y,actor)||this.isTargetCaptured(...stage.objective,actor)||this.cityAttackSuperseded(j,t)){
-    this.driveCompletedAt[j]=t;
-    this.citySpatial[j]=null;
+ private cityRoute(c:Drive,path:CityAttackPath,scope?:Uint8Array):CityAttackRoute{
+  const [launchX,launchY]=path.from,[x,y]=path.to;
+  const corridor=this.cityAttackCorridor({...c,launchX,launchY,x,y},path.coverageMetres,scope);
+  const route:CityAttackRoute={path,corridor};
+  const {bounds:b,metric}=this.data,sx=this.dx*metric,sy=this.dy*metric;
+  const length=Math.hypot(x-launchX,y-launchY),step=Math.min(sx,sy)*.5;
+  let waterAt:number|undefined;
+  for(let d=step;d<length+step;d+=step){
+   const travel=Math.min(length,d);
+   const gx=Math.round((launchX+corridor.cos*travel-b[0])/sx);
+   const gy=Math.round((b[3]-launchY-corridor.sin*travel)/sy);
+   if(gx<0||gx>=this.w||gy<0||gy>=this.h)break;
+   const idx=gy*this.w+gx;
+   if(scope&&!scope[idx])break;
+   if(!this.domain[idx]||this.sea?.[idx])waterAt??=travel;
+   else if(waterAt!==undefined){
+    const speed=Math.max(2500,c.pressureGroundMetresPerSecond)*metric*.65;
+    route.landing={idx,gx,gy,time:path.start+(travel-waterAt)/speed};
+    break;
+   }
+  }
+  return route;
+ }
+ private captureCityAttacks():NonNullable<GridSnapshot['cityAttacks']>{
+  return Array.from(this.cityAttacks,([index,{branches,retryAt,cityReached}])=>[
+   index,{retryAt,cityReached,branches:branches.map(({route,...branch})=>({...branch,active:!!route}))}
+  ]);
+ }
+ private restoreCityAttacks(saved:GridSnapshot['cityAttacks']){
+  this.cityAttacks.clear();
+  for(const [index,{branches,retryAt,cityReached}] of saved??[]){
+   const drive=this.data.drives[index];
+   if(drive?.cityAttack)this.cityAttacks.set(index,{
+    retryAt,cityReached,
+    branches:branches.map(({active,...branch})=>active?{...branch,route:this.cityRoute(drive,branch.path,this.cityAttackScopes.get(index))}:branch)
+   });
+  }
+ }
+ private cityAttackArrow(index:number,{from,to}:CityAttackPath):CityAttackArrow{
+  return {side:this.driveActor[index]>0?'red':'blue',from,to,width:this.data.drives[index].cityAttack!.arrowWidth};
+ }
+ private restoreCityAttackHolds(saved:GridSnapshot['cityAttackHolds']){
+  this.cityAttackHolds=[];
+  for(const hold of saved??[]){
+   const drive=this.data.drives[hold.driveIndex];
+   if(drive?.cityAttack)this.cityAttackHolds.push({hold,corridor:this.cityRoute(drive,hold.path,this.cityAttackScopes.get(hold.driveIndex)).corridor});
+  }
+ }
+ private finishCityAttackArrows(){
+  const time=this.time;
+  if(this.cityAttackHolds.length){
+   this.cityAttackHolds=this.cityAttackHolds.filter(({hold})=>time-hold.completedAt<CITY_ATTACK_ARROW_HOLD+CITY_ATTACK_ARROW_FADE);
+  }
+  for(const j of this.cityAttackScopes.keys()){
+   if(!this.cityAttacks.has(j)&&!this.cityAttackHolds.some(({hold})=>hold.driveIndex===j))this.cityAttackScopes.delete(j);
+  }
+  for(const [j,state] of this.cityAttacks){
+   const c=this.data.drives[j],actor=this.driveActor[j];
+   const cityReached=state.cityReached||this.isTargetCaptured(c.x,c.y,actor);
+   const branches:CityAttackBranch[]=[];
+   for(const branch of state.branches){
+    const {path,route}=branch;
+    const goal=branch.goal??(cityReached?path.to:undefined);
+    const atTip=this.isTargetCaptured(...path.to,actor);
+    const atGoal=goal&&this.isTargetCaptured(...goal,actor);
+    if(route&&time>=path.start&&(atTip||atGoal)){
+     const pressure=this.driveWeightsBuf[j]||c.pressureGroundMetresPerSecond;
+     this.cityAttackHolds.push({hold:{driveIndex:j,path,completedAt:time,pressure},corridor:route.corridor});
+    }
+    if(atGoal)continue;
+    branches.push(atTip&&route
+     ?{...branch,route:undefined,anchor:path.to,goal,retryAt:Math.max(time,path.start)}
+     :{...branch,goal});
+   }
+   if(!branches.length&&cityReached){
+    this.driveCompletedAt[j]=time;
+    this.cityAttacks.delete(j);
+   }else{
+    this.cityAttacks.set(j,{...state,branches,cityReached});
    }
   }
  }
- cityAttackArrows():CityAttackArrow[]{
-  const arrows:CityAttackArrow[]=[];
+ private updateCityAttacks(t:number){
   for(const [j,c] of this.data.drives.entries()){
-   const stage=c.cityAttackStage;
-   if(!stage||c.launchX===undefined||c.launchY===undefined||Number.isFinite(this.driveCompletedAt[j]))continue;
-   if(this.time<this.cityAttackStageStart(j)||this.time>=c.start+c.duration)continue;
+   if(!c.cityAttack||t<c.start||Number.isFinite(this.driveCompletedAt[j]))continue;
+   if(t>=c.start+c.duration){this.cityAttacks.delete(j);continue;}
    const actor=this.driveActor[j];
-   if(this.isTargetCaptured(c.x,c.y,actor)||this.isTargetCaptured(...stage.objective,actor)||this.cityAttackSuperseded(j,this.time))continue;
-   arrows.push({side:actor>0?'red':'blue',from:[c.launchX,c.launchY],to:[c.x,c.y]});
+   let previous=this.cityAttacks.get(j);
+   if(this.cityAttackSuperseded(j,t)||(!previous&&this.isTargetCaptured(c.x,c.y,actor))){
+    this.driveCompletedAt[j]=t;
+    this.cityAttacks.delete(j);
+    continue;
+   }
+   let planner:ReturnType<typeof createCityAttackPlanner>|undefined;
+   if(!previous?.branches.length&&(!previous||t>=previous.retryAt)){
+    planner=createCityAttackPlanner(this.data,this.phi,c,actor,this.cityAttackScopes.get(j));
+    const branches=previous?.branches.slice()??[];
+    const initialPaths=planner.initialPaths();
+    if(planner.scope)this.cityAttackScopes.set(j,planner.scope);
+    for(const {launchDelay=0,goal,...points} of initialPaths){
+     const path={...points,start:t+launchDelay};
+     branches.push({goal,path,retryAt:path.start+4,route:this.cityRoute(c,path,planner.scope)});
+    }
+    previous={branches,retryAt:t+1,cityReached:previous?.cityReached??false};
+    this.cityAttacks.set(j,previous);
+   }
+   if(!previous?.branches.length)continue;
+   const reserved=new Map(previous.branches.filter(branch=>branch.route&&this.isTargetCaptured(...branch.path.from,actor)).map(branch=>[branch,branch.path]));
+   const branches=previous.branches.map(branch=>{
+    if(t<branch.path.start)return branch;
+    const usable=reserved.has(branch);
+    const landing=branch.route?.landing;
+    const crossing=landing&&t<=landing.time+this.data.dt&&this.phi[landing.idx]*actor>0;
+    if((usable&&crossing)||(t<branch.retryAt&&(usable||!branch.route)))return branch;
+    reserved.delete(branch);
+    planner??=createCityAttackPlanner(this.data,this.phi,c,actor,this.cityAttackScopes.get(j));
+    const retries=branch.retries??0;
+    const goal=branch.goal??[c.x,c.y];
+    const next=planner.nextPath(branch.path,branch.anchor??branch.path.from,goal,Array.from(reserved.values()),retries);
+    if(next){
+     const path={...next,start:t};
+     reserved.set(branch,path);
+     return {...branch,path,anchor:undefined,retryAt:t+4,retries:0,route:this.cityRoute(c,path,planner.scope)};
+    }
+    const canResume=!branch.route&&this.isTargetCaptured(...branch.path.from,actor)
+     &&!this.isTargetCaptured(...branch.path.to,actor)
+     &&!Array.from(reserved.values()).some(path=>path.from[0]===branch.path.from[0]&&path.from[1]===branch.path.from[1]);
+    if(canResume){
+     const path={...branch.path,start:t};
+     reserved.set(branch,path);
+     return {...branch,path,retryAt:t+4,route:this.cityRoute(c,path,planner.scope)};
+    }
+    if(usable)reserved.set(branch,branch.path);
+    return {...branch,retryAt:t+1,retries:retries+1,route:usable?branch.route:undefined};
+   });
+   this.cityAttacks.set(j,{...previous,branches});
+  }
+ }
+ cityAttackArrows():CityAttackArrow[]{
+  const arrows:CityAttackArrow[]=this.cityAttackHolds.map(({hold})=>({
+   ...this.cityAttackArrow(hold.driveIndex,hold.path),completedAt:hold.completedAt
+  }));
+  for(const [j,{branches}] of this.cityAttacks){
+   const c=this.data.drives[j];
+   if(this.time>=c.start+c.duration)continue;
+   const actor=this.driveActor[j];
+   if(this.cityAttackSuperseded(j,this.time))continue;
+   for(const {route,path} of branches){
+    if(!route||this.time<path.start||this.isTargetCaptured(...path.to,actor))continue;
+    arrows.push(this.cityAttackArrow(j,path));
+   }
   }
   return arrows;
  }
  carryCityAttackProgress(previous:FrontModel){
-  for(const [j,c] of this.data.drives.entries())if(c.cityAttackStage&&Number.isFinite(previous.driveCompletedAt[j])){
+  for(const [j,c] of this.data.drives.entries())if(c.cityAttack&&Number.isFinite(previous.driveCompletedAt[j])){
    this.driveCompletedAt[j]=previous.driveCompletedAt[j];
   }
-  if(this.data.drives.some(c=>c.cityAttackStage))this.snapshots.set(this.tick,this.captureSnapshot());
+  const old=previous.data,grid=this.data;
+  const sx=this.dx*grid.metric,sy=this.dy*grid.metric;
+  const oldSx=previous.dx*old.metric,oldSy=previous.dy*old.metric;
+  for(const [j,scope] of previous.cityAttackScopes){
+   const projected=new Uint8Array(this.n);
+   for(let y=0;y<this.h;y++){
+    const py=Math.round((old.bounds[3]-grid.bounds[3]+y*sy)/oldSy);
+    if(py<0||py>=previous.h)continue;
+    for(let x=0;x<this.w;x++){
+     const px=Math.round((grid.bounds[0]-old.bounds[0]+x*sx)/oldSx);
+     if(px>=0&&px<previous.w)projected[y*this.w+x]=scope[py*previous.w+px];
+    }
+   }
+   this.cityAttackScopes.set(j,projected);
+  }
+  this.restoreCityAttacks(previous.captureCityAttacks());
+  const pressureScale=previous.data.metric/this.data.metric;
+  this.restoreCityAttackHolds(previous.cityAttackHolds.map(({hold})=>({...hold,pressure:hold.pressure*pressureScale})));
+  if(this.data.drives.some(c=>c.cityAttack))this.snapshots.set(this.tick,this.captureSnapshot());
  }
  step(){const m=this.data,t=(this.tick+.5)*m.dt,dyn=m.dynamics,drives=m.drives,dlen=drives.length,weights=this.driveWeightsBuf;
   if(this.driveCompletedAt.length<dlen){
@@ -886,7 +1075,9 @@ class FrontModel{
    next.set(this.driveCompletedAt);
    this.driveCompletedAt=next;
   }
-  this.updateCityAttackStages(t);
+  this.updateCityAttacks(t);
+  const cityRoutes=new Map<number,CityAttackRoute[]>();
+  for(const [j,{branches}] of this.cityAttacks)cityRoutes.set(j,branches.flatMap(({route,path})=>route&&t>=path.start?[route]:[]));
   this.seedAmphibious(t);
   this.updateCounterDrives(t);
   this.updatePockets(t);
@@ -895,11 +1086,11 @@ class FrontModel{
    this.nextSurgeTick=this.tick+Math.max(1,Math.round(0.5/m.dt));
   }
   const tempFactor=Math.max(0,Math.min(5,(dyn as any).temperatureStrength??1)),effTemp=dyn.temperature*tempFactor;
-  let maxSpeed=effTemp*dyn.thermalSpeedGroundMetresPerSecond*1.35*3*1.85,attCount=0,defCount=0,maxAtt=0,sumAtt=0,maxCounter=0,sumCounter=0,maxPocket=0,sumPocket=0;
+  let maxSpeed=effTemp*dyn.thermalSpeedGroundMetresPerSecond*1.35*3*1.85,attCount=0,defCount=0,maxAtt=0,sumAtt=0,sumCityAtt=0,maxCounter=0,sumCounter=0,maxPocket=0,sumPocket=0;
   const dDefend=this.driveDefend,attIdx=this.driveAttackIdx,defIdx=this.driveDefendIdx;
   for(let j=0;j<dlen;j++){
-   const c=drives[j],start=this.cityAttackStageStart(j),z=t-start;
-   if(!c.cityAttackStage&&c.untilTarget&&z>0&&Number.isNaN(this.driveCompletedAt[j])){
+   const c=drives[j],z=t-c.start;
+   if(!c.cityAttack&&c.untilTarget&&z>0&&Number.isNaN(this.driveCompletedAt[j])){
     const superseded=c.cityPush&&c.targetX!==undefined&&c.targetY!==undefined&&this.cityAttackSuperseded(j,t);
     if(superseded||this.isTargetCaptured(c.targetX??c.x,c.targetY??c.y,this.driveActor[j])){
      this.driveCompletedAt[j]=t;
@@ -910,19 +1101,34 @@ class FrontModel{
     }
    }
    const completedAt=this.driveCompletedAt[j];
-   const remaining=c.cityAttackStage
-    ?(Number.isFinite(completedAt)?0:c.start+c.duration-t)
+   const remaining=c.cityAttack
+    ?(cityRoutes.get(j)?.length&&!Number.isFinite(completedAt)?c.start+c.duration-t:0)
     :(c.untilTarget&&Number.isFinite(completedAt)?Math.min(c.duration,(completedAt-c.start)+c.rampSeconds):c.duration)-z;
    const w=z>0&&remaining>0?(dDefend[j]?1:c.pressureGroundMetresPerSecond)*smooth(z/c.rampSeconds)*smooth(remaining/c.rampSeconds):0;
-   weights[j]=w;if(w){if(dDefend[j])defIdx[defCount++]=j;else{const aw=w*2.4;sumAtt+=aw;if(aw>maxAtt)maxAtt=aw;attIdx[attCount++]=j;}}}
+   weights[j]=w;
+   if(!w)continue;
+   if(dDefend[j]){defIdx[defCount++]=j;continue;}
+   attIdx[attCount++]=j;
+   const speed=w*2.4;
+   if(c.cityAttack)sumCityAtt+=speed*(cityRoutes.get(j)?.length??0);
+   else{sumAtt+=speed;maxAtt=Math.max(maxAtt,speed);}
+  }
   const counterActive:{actor:number;cos:number;sin:number;spatial:Float32Array;w:number}[]=[];
   for(let tj=0;tj<this.counterDrives.length;tj++){const td=this.counterDrives[tj],c=td.drive,z=t-c.start,tw=z>0&&z<c.duration?c.pressureGroundMetresPerSecond*smooth(z/c.rampSeconds)*smooth((c.duration-z)/c.rampSeconds):0;if(tw>0){counterActive.push({actor:td.actor,cos:td.cos,sin:td.sin,spatial:td.spatial,w:tw});const aw=tw*2.4;sumCounter+=aw;if(aw>maxCounter)maxCounter=aw;}}
   const pocketActive:{actor:number;cos:number;sin:number;spatial:Float32Array;w:number}[]=[];
   for(let pj=0;pj<this.pocketDrives.length;pj++){const pd=this.pocketDrives[pj],c=pd.drive,z=t-c.start,pw=z>0&&z<c.duration?c.pressureGroundMetresPerSecond*smooth(z/c.rampSeconds)*smooth((c.duration-z)/c.rampSeconds):0;if(pw>0){pocketActive.push({actor:pd.actor,cos:pd.cos,sin:pd.sin,spatial:pd.spatial,w:pw});const aw=pw*2.4;sumPocket+=aw;if(aw>maxPocket)maxPocket=aw;}}
-  maxSpeed+=(Math.min(sumAtt,maxAtt*2.2)+Math.min(sumCounter,maxCounter*1.8)+Math.min(sumPocket,maxPocket*2.2))*1.85;
+  const holding=this.cityAttackHolds.filter(({hold})=>t<hold.completedAt+CITY_ATTACK_ARROW_HOLD&&!this.cityAttackSuperseded(hold.driveIndex,t));
+  for(const {hold} of holding)sumCityAtt+=hold.pressure*2.4;
+  maxSpeed+=(sumCityAtt+Math.min(sumAtt,maxAtt*2.2)+Math.min(sumCounter,maxCounter*1.8)+Math.min(sumPocket,maxPocket*2.2))*1.85;
   const localDrives:LocalDrive[]=[];
   for(let aj=0;aj<attCount;aj++){
    const j=attIdx[aj],drive=drives[j];
+   if(drive.cityAttack){
+    for(const {corridor} of cityRoutes.get(j)!){
+     localDrives.push({actor:this.driveActor[j],...corridor,w:weights[j],pressureResistance:!drive.guaranteed});
+    }
+    continue;
+   }
    if(drive.cityPush){
     const secs=this.citySpatial[j]??=this.cityDriveSectors(drive);
     if(secs){
@@ -934,6 +1140,10 @@ class FrontModel{
    }
    localDrives.push({actor:this.driveActor[j],cos:this.driveCos[j],sin:this.driveSin[j],spatial:this.spatial[j],w:weights[j],
     pressureResistance:drive.pointPush||drive.encirclePush});
+  }
+  for(const {hold,corridor} of holding){
+   const drive=this.data.drives[hold.driveIndex];
+   localDrives.push({actor:this.driveActor[hold.driveIndex],...corridor,w:hold.pressure,pressureResistance:!drive.guaranteed});
   }
   const localAttCount=localDrives.length;
   for(const drive of counterActive)localDrives.push(drive);
@@ -952,13 +1162,18 @@ class FrontModel{
   const speedRange=tempSpeed-floorSpeed;
   const dActor=this.driveActor,spatial=this.spatial,changed=this.changed,affected=this.affected;
   const shield=this.arrowShield,mNbrs=this.macroNbrs,mCnt=this.macroNbrCount;
-  // Exempt vector attack corridors from macro-flattening for >= 1s after launch (point/city pushes intentionally stay macro-smoothed to avoid thin salients).
+  // Keep narrow city branches open while their current wave is pushing.
   const shields:LocalDrive[]=[];
   for(let aj=0;aj<attCount;aj++){
    const j=attIdx[aj],drive=drives[j],z=t-drive.start;
+   if(drive.cityAttack){
+    for(const {corridor} of cityRoutes.get(j)!)shields.push({actor:0,...corridor,w:1});
+    continue;
+   }
    if(drive.pointPush||drive.cityPush||z<0||z>=1.45)continue;
    shields.push({actor:0,cos:0,sin:0,w:z<=1.05?1:1-smooth((z-1.05)/.4),spatial:spatial[j]});
   }
+  for(const {corridor} of holding)shields.push({actor:0,...corridor,w:1});
   if(!this.cuda||this.cuda.verify){
    for(let k=0;k<bc;k++){
     const i=active[band[k]];let value=0;
@@ -1066,36 +1281,47 @@ class FrontModel{
    this.bandCount=count;if(audit)this.next.set(this.phi);
   }else this.rebuildBand();
   this.tick++;this.time=this.tick*m.dt;
+  this.finishCityAttackArrows();
   if(this.tick%100===0)this.snapshots.set(this.tick,this.captureSnapshot());
  }
+ private seedLanding({gx,gy}:SeaLanding,actor:number,t:number,scope?:Uint8Array){
+  const {w,h,phi:p,domain:dom}=this;
+  for(let oy=-1;oy<=1;oy++)for(let ox=-1;ox<=1;ox++){
+   const nx=gx+ox,ny=gy+oy;
+   if(nx<0||nx>=w||ny<0||ny>=h)continue;
+   const ni=ny*w+nx;
+   if(dom[ni]&&(!scope||scope[ni])&&p[ni]*actor<0)return false;
+  }
+  const seedVal=-actor*Math.max(900,this.cell*.7);
+  for(let oy=-1;oy<=1;oy++)for(let ox=-1;ox<=1;ox++){
+   const nx=gx+ox,ny=gy+oy;
+   if(nx<0||nx>=w||ny<0||ny>=h)continue;
+   const ni=ny*w+nx;
+   if(dom[ni]&&(!scope||scope[ni])&&p[ni]*actor>0){p[ni]=seedVal;this.changed[ni]=t;this.affected[ni]=1;}
+  }
+  return true;
+ }
  seedAmphibious(t:number){
-  if(!this.hasAmphibious)return;
-  const drives=this.data.drives,dlen=drives.length,w=this.w,h=this.h,p=this.phi,dom=this.domain;
+  if(!this.hasAmphibious&&!this.cityAttacks.size)return;
+  const drives=this.data.drives,dlen=drives.length,p=this.phi;
   const dActor=this.driveActor,dOrigin=this.driveOriginIdx,rays=this.driveSeaRays;
   let seeded=false;
+  for(const [j,{branches}] of this.cityAttacks){
+   const actor=dActor[j];
+   for(const {route} of branches){
+    const landing=route?.landing;
+    if(landing&&t>=landing.time&&p[landing.idx]*actor>0&&this.seedLanding(landing,actor,t,this.cityAttackScopes.get(j)))seeded=true;
+   }
+  }
   for(let j=0;j<dlen;j++){
    const ray=rays[j];if(!ray)continue;
-   const c=drives[j],start=this.cityAttackStageStart(j);if(t<start||t>=c.start+c.duration)continue;
+   const c=drives[j];if(t<c.start||t>=c.start+c.duration)continue;
    if(c.untilTarget&&!Number.isNaN(this.driveCompletedAt[j]))continue;
    const actorSign=dActor[j],fi=dOrigin[j];
    if(!c.cityPush&&p[fi]*actorSign>=0)continue;
-   for(let r=0;r<ray.length;r++){
-    const step=ray[r],idx=step.idx;
-    if(p[idx]*actorSign>0){
-     if(t<step.time+start-c.start)break;
-     let hasBeachhead=false;
-     for(let oy=-1;oy<=1&&!hasBeachhead;oy++)for(let ox=-1;ox<=1;ox++){
-      const nx=step.gx+ox,ny=step.gy+oy;if(nx<0||nx>=w||ny<0||ny>=h)continue;
-      const ni=ny*w+nx;if(dom[ni]&&p[ni]*actorSign<0)hasBeachhead=true;
-     }
-     if(!hasBeachhead){
-      const seedVal=-actorSign*Math.max(900,this.cell*0.7);
-      for(let oy=-1;oy<=1;oy++)for(let ox=-1;ox<=1;ox++){
-       const nx=step.gx+ox,ny=step.gy+oy;if(nx<0||nx>=w||ny<0||ny>=h)continue;
-       const ni=ny*w+nx;if(dom[ni]&&p[ni]*actorSign>0){p[ni]=seedVal;this.changed[ni]=t;this.affected[ni]=1;}
-      }
-      seeded=true;
-     }
+   for(const landing of ray){
+    if(p[landing.idx]*actorSign>0){
+     if(t>=landing.time&&this.seedLanding(landing,actorSign,t))seeded=true;
      break;
     }
    }
@@ -1115,15 +1341,24 @@ class FrontModel{
  activeFrontBounds():[number,number,number,number]|null{
   const p=this.phi,w=this.w,h=this.h,b=this.data.bounds,metric=this.data.metric,sx=this.dx*metric,sy=this.dy*metric,ac=this.activeCount,active=this.active,aff=this.affected,ch=this.changed,now=this.time;
   let hMinX=Infinity,hMinY=Infinity,hMaxX=-Infinity,hMaxY=-Infinity,hasHot=false;
-  const includeDrive=(d:Drive)=>{
+  const includeDrive=(d:Drive,path?:CityAttackPath)=>{
    if(now<d.start-0.5||now>d.start+d.duration+2.5)return;
    const rad=d.headingDegrees*Math.PI/180,len=(d.lengthMetres||0)*metric,sec=Math.max(40000,(d.sectorMetres||60000)*metric)*0.9;
-   const ex=d.x+Math.cos(rad)*len,ey=d.y+Math.sin(rad)*len;
-   const x0=Math.max(b[0],Math.min(d.x,ex)-sec),y0=Math.max(b[1],Math.min(d.y,ey)-sec);
-   const x1=Math.min(b[2],Math.max(d.x,ex)+sec),y1=Math.min(b[3],Math.max(d.y,ey)+sec);
+   const x=path?.from[0]??d.x,y=path?.from[1]??d.y;
+   const ex=path?.to[0]??(d.x+Math.cos(rad)*len),ey=path?.to[1]??(d.y+Math.sin(rad)*len);
+   const x0=Math.max(b[0],Math.min(x,ex)-sec),y0=Math.max(b[1],Math.min(y,ey)-sec);
+   const x1=Math.min(b[2],Math.max(x,ex)+sec),y1=Math.min(b[3],Math.max(y,ey)+sec);
    if(x0<hMinX)hMinX=x0;if(x1>hMaxX)hMaxX=x1;if(y0<hMinY)hMinY=y0;if(y1>hMaxY)hMaxY=y1;hasHot=true;
   };
-  for(const d of this.data.drives)includeDrive(d);
+  for(const [j,d] of this.data.drives.entries()){
+   if(!d.cityAttack)includeDrive(d);
+   else{
+    for(const {path,route} of this.cityAttacks.get(j)?.branches??[])if(route)includeDrive(d,path);
+   }
+  }
+  for(const {hold} of this.cityAttackHolds){
+   if(now<hold.completedAt+CITY_ATTACK_ARROW_HOLD)includeDrive(this.data.drives[hold.driveIndex],hold.path);
+  }
   for(const d of this.counterDrives)includeDrive(d.drive);
   for(const d of this.pocketDrives)includeDrive(d.drive);
   let cMinX=Infinity,cMinY=Infinity,cMaxX=-Infinity,cMaxY=-Infinity,hasCross=false;

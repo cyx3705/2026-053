@@ -18,33 +18,34 @@ async function loadBundle(contents){
  return import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
 }
 
-test('guaranteed city corridor captures distant high-resistance city and across-sea island',async(t)=>{
- const {NomosFrontModel,planCityAdvancePressure,resolveBattleOrders,expandOrderItems,cityPressureOrder,parseBattleScript,formatBattleScript}=await loadBundle(`
+test('city attack branches retry independently, cross a strait and hold pressure after reaching their goals',async()=>{
+ const {NomosFrontModel,planCityAttack,planCityAttackPaths,resolveBattleOrders,expandOrderItems,cityAttackOrder,parseBattleScript,formatBattleScript}=await loadBundle(`
   export {NomosFrontModel} from './b-code-对战视频/viewer/frontline-model.ts';
-  export {planCityAdvancePressure,resolveBattleOrders} from './b-code-对战视频/viewer/battle-orders.ts';
+  export {planCityAttack,resolveBattleOrders} from './b-code-对战视频/viewer/battle-orders.ts';
+  export {planCityAttackPaths} from './b-code-对战视频/viewer/city-attack-layout.ts';
   export {expandOrderItems} from './b-code-对战视频/viewer/battle-compiler-runtime.ts';
-  export {cityPressureOrder} from './b-code-对战视频/contracts/director.ts';
+  export {cityAttackOrder} from './b-code-对战视频/contracts/director.ts';
   export {parseBattleScript,formatBattleScript} from './b-code-对战视频/contracts/battle-script.ts';
  `);
 
- // 48x24 grid spanning ~600km east-west with mountain barrier + strait crossing.
- const w=48,h=24,n=w*h;
- const bounds=[0,0,600000,300000];
+ // A long front with room for all tracks, plus a mountain barrier and a strait.
+ const w=48,h=72,n=w*h;
+ const bounds=[0,0,600000,900000];
  const domain=new Uint8Array(n).fill(1);
  const sea=new Uint8Array(n);
  const evidence=new Float32Array(n);
  const phi=new Float32Array(n);
  const nearest=new Int32Array(n);
 
- // Strait at gx=34..36 separates mainland from eastern island holding TargetIslandCity.
+ // Leave the target on the local side of the full-front threshold.
  for(let gy=0;gy<h;gy++){
   for(let gx=0;gx<w;gx++){
    const i=gy*w+gx;
    nearest[i]=i;
    const redOwned=gx<10;
    phi[i]=redOwned?-30000:30000;
-   if(gx>=20&&gx<=24)evidence[i]=0.92; // heavy mountain barrier
-   if(gx>=34&&gx<=36){sea[i]=1;evidence[i]=0.15;} // strait channel
+   if(gx>=19&&gx<=23)evidence[i]=0.92; // heavy mountain barrier
+   if(gx>=25&&gx<=27){sea[i]=1;evidence[i]=0.15;} // strait channel
   }
  }
 
@@ -54,101 +55,235 @@ test('guaranteed city corridor captures distant high-resistance city and across-
   bounds,width:w,height:h,dt:0.1,metric:1,
   domain,sea,phi,evidence,nearest,drives:[],
   dynamics:{
-   seed:47,stableSeconds:3,temperature:1,correlationGroundMetres:10000,
+   seed:47,stableSeconds:3,temperature:0,correlationGroundMetres:10000,
    correlationSeconds:1.3,thermalSpeedGroundMetresPerSecond:1200,
    fieldStrength:1.2,temperatureStrength:1.0,temperatureMin:0
   },
   campaign:{enabled:false,winner:'RedState',start:0,duration:120},
   cities:[
-   {name:'DistantFort',x:380000,y:150000},
-   {name:'IslandPort',x:525000,y:150000}
+   {name:'DistantFort',x:380000,y:450000},
+   {name:'IslandPort',x:400000,y:450000}
   ]
  };
 
- // Distant city > 350km is allowed when allowDistant=true (unlike strict 350km default).
- assert.throws(()=>planCityAdvancePressure(modelData,i=>modelData.phi[i],{name:'IslandPort',x:525000,y:150000},{factions:modelData.factions}));
- const islandPlan=planCityAdvancePressure(
-  modelData,
-  i=>modelData.phi[i],
-  {name:'IslandPort',x:525000,y:150000},
-  {factions:modelData.factions,allowDistant:true,guaranteed:true,untilTarget:true}
- );
+ const plan=(name,x,getPhi=i=>modelData.phi[i])=>planCityAttack(modelData,getPhi,{name,x,y:450000},modelData.factions);
+ const nearPlan=plan('BorderTown',133000);
+ const midPlan=plan('DistantFort',240000);
+ const islandPlan=plan('IslandPort',400000);
+ const launchWidth=({cityAttackLayout:[halfWidth]})=>halfWidth*2;
+ assert.ok(nearPlan.sectorMetres<midPlan.sectorMetres&&midPlan.sectorMetres<islandPlan.sectorMetres);
+ assert.ok(launchWidth(nearPlan)<launchWidth(midPlan)&&launchWidth(midPlan)<launchWidth(islandPlan));
+ const advancedPlan=plan('IslandPort',400000,i=>i%w<29?-30000:30000);
+ assert.ok(advancedPlan.sectorMetres<islandPlan.sectorMetres,'the same target narrows as the front approaches');
  assert.equal(islandPlan.side,'red');
- assert.equal(islandPlan.guaranteed,true);
- assert.equal(islandPlan.untilTarget,true);
- assert.ok(islandPlan.frontDistanceKm>350,`expected distance > 350km, got ${islandPlan.frontDistanceKm}km`);
+ const order={...cityAttackOrder(islandPlan),id:'attack-island',time:0};
+ assert.equal(order.guaranteed,true);
+ assert.equal(order.untilTarget,true);
 
- const resolved=await resolveBattleOrders([{
-  kind:'pressure',cityPush:true,guaranteed:true,untilTarget:true,
-  side:islandPlan.side,actor:islandPlan.actor,
-  point:{x:islandPlan.point[0],y:islandPlan.point[1]},
-  target:{x:islandPlan.target[0],y:islandPlan.target[1]},
-  pressure:islandPlan.pressure,duration:islandPlan.duration,sectorMetres:islandPlan.sectorMetres
- }],{
+ const context={modelData,gridPhi:i=>modelData.phi[i]};
+ const targetIdx=Math.round((bounds[3]-450000)/((bounds[3]-bounds[1])/(h-1)))*w+Math.round(400000/((bounds[2]-bounds[0])/(w-1)));
+ const cell=Math.max((bounds[2]-bounds[0])/(w-1),(bounds[3]-bounds[1])/(h-1));
+ assert.deepEqual(islandPlan.cityAttackLayout,[350000,140000]);
+ const script=parseBattleScript('battle RedState vs BlueState');
+ script.orders.push(order);
+ const savedOrder=parseBattleScript(formatBattleScript(script)).orders[0];
+ assert.deepEqual(savedOrder.cityAttackLayout,islandPlan.cityAttackLayout);
+ assert.equal(savedOrder.sectorMetres,Math.round(cell*3.1));
+ const items=expandOrderItems(savedOrder,undefined,context);
+ const nearItems=expandOrderItems({...cityAttackOrder(nearPlan),id:'border-town',time:0},undefined,context);
+ assert.equal(items[0].cityAttack.fullFront,false);
+ assert.ok(items[0].cityAttack.lateralScale>nearItems[0].cityAttack.lateralScale);
+ assert.ok(nearItems[0].cityAttack.arrowWidth<items[0].cityAttack.arrowWidth);
+ const resolve=orders=>resolveBattleOrders(orders,{
   model:modelData,factions:modelData.factions,simTime:0,remaining:120,
-  getPhi:i=>modelData.phi[i],probe:async()=>({owner:'RedState'}),engaged:()=>true
+  getPhi:i=>modelData.phi[i],probe:()=>({owner:'RedState'})
  });
-
- const solver=new NomosFrontModel({...modelData,drives:resolved.map(r=>r.drive)});
- const targetIdx=Math.round((bounds[3]-150000)/((bounds[3]-bounds[1])/(h-1)))*w+Math.round(525000/((bounds[2]-bounds[0])/(w-1)));
- const initialTargetPhi=solver.phi[targetIdx];
- assert.ok(initialTargetPhi>0);
-
- // Step simulation until capture (check within 45s).
- let capturedAt=-1;
- for(let step=1;step<=450;step++){
-  solver.step();
-  if(solver.phi[targetIdx]<0){capturedAt=solver.time;break;}
- }
- assert.ok(capturedAt>0,`expected IslandPort to fall within 45s across mountains & strait (phi=${solver.phi[targetIdx]})`);
-
- await t.test('staged city attack advances one red arrow at a time and turns off on capture',async()=>{
-  const plan=planCityAdvancePressure(modelData,i=>modelData.phi[i],{name:'IslandPort',x:525000,y:150000},
-   {factions:modelData.factions,allowDistant:true,guaranteed:true,untilTarget:true,staged:true});
-  assert.ok(plan.cityWaypoints.length>=2);
-  const order={...cityPressureOrder(plan),id:'attack-island',time:0};
-  const script=parseBattleScript('battle RedState vs BlueState');
-  script.orders.push(order);
-  const savedOrder=parseBattleScript(formatBattleScript(script),{strict:true}).orders[0];
-  assert.deepEqual(savedOrder.cityWaypoints,plan.cityWaypoints);
-  const items=expandOrderItems(savedOrder,undefined,{modelData,gridPhi:i=>modelData.phi[i]});
-  const staged=await resolveBattleOrders(items,{
-   model:modelData,factions:modelData.factions,simTime:0,remaining:120,
-   getPhi:i=>modelData.phi[i],probe:()=>({owner:'RedState'})
-  });
-  assert.equal(staged.length,plan.cityWaypoints.length+1);
-  const grid={...modelData,drives:staged.map(r=>r.drive)};
-  const stagedSolver=new NomosFrontModel(grid);
-  const visibleTargets=[];
-  let checkpoint;
-  for(let i=0;i<800&&stagedSolver.phi[targetIdx]>0;i++){
-   const arrows=stagedSolver.cityAttackArrows();
-   assert.ok(arrows.length<=1);
-   if(arrows.length){
-    const [arrow]=arrows;
-    assert.equal(arrow.side,'red');
-    const target=arrow.to.join(',');
-    if(target!==visibleTargets.at(-1))visibleTargets.push(target);
-    if(visibleTargets.length>1&&!checkpoint){
-     checkpoint={tick:stagedSolver.tick,grid:stagedSolver.captureSnapshot(),arrows};
-     const regridded=new NomosFrontModel(grid);
-     regridded.setEpochInitialState(stagedSolver.tick,stagedSolver.phi);
-     regridded.carryCityAttackProgress(stagedSolver);
-     assert.deepEqual(regridded.cityAttackArrows(),arrows);
-    }
+ const staged=await resolve(items);
+ const [{drive:reference}]=await resolve(items.map(({cityAttack,...item})=>item));
+ assert.equal(staged.length,1);
+ assert.equal(staged[0].drive.pressureGroundMetresPerSecond,reference.pressureGroundMetresPerSecond*.375*.75);
+ const grid={...modelData,drives:staged.map(r=>r.drive)};
+ const [drive]=grid.drives;
+ const initialRoutes=planCityAttackPaths(grid,phi,drive,1);
+ const advancedPhi=Float32Array.from(phi,(value,i)=>i%w<29?-30000:value);
+ const advancedRoutes=planCityAttackPaths(grid,advancedPhi,drive,1);
+ assert.ok(initialRoutes.length>=6&&initialRoutes.length<=8&&advancedRoutes.length>0&&advancedRoutes.length<initialRoutes.length);
+ assert.ok(advancedRoutes.every(({from})=>from[0]>initialRoutes[0].from[0]+cell));
+ const initialRows=initialRoutes.map(({from})=>from[1]).sort((a,b)=>a-b);
+ for(let i=1;i<initialRows.length;i++)assert.ok(initialRows[i]-initialRows[i-1]>=87500-cell);
+ const stagedSolver=new NomosFrontModel(grid);
+ const [corridor]=stagedSolver.cityDriveSectors({...staged[0].drive,launchX:200000,launchY:450000,x:300000,y:450000});
+ assert.ok(corridor.spatial[30*w+19]>0,'the branch should reach cells inside the widened lateral band');
+ assert.equal(corridor.spatial[26*w+19],0,'pressure should stay inside the wider band');
+ assert.equal(corridor.spatial[36*w+27],0,'the wider band should retain the original reach past the tip');
+ const retrySolver=new NomosFrontModel(grid);
+ retrySolver.step();
+ const beforeFailure=retrySolver.captureSnapshot();
+ const waitingTick=retrySolver.tick;
+ retrySolver.restoreSnapshot(waitingTick,{...beforeFailure,phi:new Float32Array(n).fill(30000)});
+ retrySolver.step();
+ const waiting=retrySolver.captureSnapshot();
+ assert.equal(waiting.cityAttacks[0][1].branches.length,initialRoutes.length);
+ assert.ok(waiting.cityAttacks[0][1].branches.every(branch=>!branch.active&&branch.retries===1));
+ retrySolver.restoreSnapshot(retrySolver.tick,{...waiting,phi:beforeFailure.phi});
+ retrySolver.advance(retrySolver.time+1.3);
+ assert.equal(retrySolver.captureSnapshot().cityAttacks[0][1].branches.length,initialRoutes.length);
+ assert.ok(retrySolver.cityAttackArrows().filter(arrow=>arrow.completedAt===undefined).length>1);
+ const originPositions=new Set();
+ let closestArrow=Infinity;
+ let checkpoint;
+ for(let i=0;i<800&&stagedSolver.phi[targetIdx]>0;i++){
+  const arrows=stagedSolver.cityAttackArrows();
+  if(arrows.length){
+   assert.ok(arrows.every(arrow=>arrow.side==='red'&&arrow.width===items[0].cityAttack.arrowWidth));
+   for(const {from,to} of arrows){
+    originPositions.add(from[0]);
+    closestArrow=Math.min(closestArrow,Math.hypot(to[0]-order.target[0],to[1]-order.target[1]));
    }
-   stagedSolver.step();
+   if(originPositions.size>1&&!checkpoint){
+    checkpoint={tick:stagedSolver.tick,grid:stagedSolver.captureSnapshot(),arrows};
+    const regridded=new NomosFrontModel(grid);
+    regridded.setEpochInitialState(stagedSolver.tick,stagedSolver.phi);
+    regridded.carryCityAttackProgress(stagedSolver);
+    assert.deepEqual(regridded.cityAttackArrows(),arrows);
+   }
   }
-  assert.ok(checkpoint,'the second stage should activate before capture');
-  assert.ok(visibleTargets.length>1);
-  assert.equal(visibleTargets.at(-1),plan.target.join(','));
-  assert.ok(stagedSolver.phi[targetIdx]<0,'staged attack should capture the city');
-  assert.deepEqual(stagedSolver.cityAttackArrows(),[]);
   stagedSolver.step();
-  assert.ok(stagedSolver.driveWeightsBuf.every(weight=>weight===0));
-  stagedSolver.restoreSnapshot(checkpoint.tick,checkpoint.grid);
-  assert.deepEqual(stagedSolver.cityAttackArrows(),checkpoint.arrows);
+ }
+ assert.ok(checkpoint,'the arrows should move with the advance before capture');
+ assert.ok(originPositions.size>=3&&closestArrow<cell);
+ assert.ok(stagedSolver.phi[targetIdx]<0,'staged attack should capture the city');
+ for(const row of [3,68]){
+  for(let gx=0;gx<w;gx++)assert.equal(stagedSolver.phi[row*w+gx]<0,phi[row*w+gx]<0,`distant front moved at row ${row}`);
+ }
+ const captureTime=stagedSolver.time,captureTick=stagedSolver.tick,capture=stagedSolver.captureSnapshot();
+ const finalArrows=stagedSolver.cityAttackArrows().filter(arrow=>arrow.completedAt===captureTime);
+ assert.ok(finalArrows.length>0);
+ assert.ok(capture.cityAttacks[0][1].cityReached);
+ const continuing=stagedSolver.cityAttackArrows().filter(arrow=>arrow.completedAt===undefined);
+ assert.ok(continuing.length>0,'taking the city must leave unfinished branches active');
+ const fromCapture=new NomosFrontModel(grid);
+ fromCapture.restoreSnapshot(captureTick,capture);
+ assert.deepEqual(fromCapture.cityAttackArrows(),stagedSolver.cityAttackArrows());
+ const withoutPressure=new NomosFrontModel(grid);
+ withoutPressure.restoreSnapshot(captureTick,{...capture,cityAttackHolds:[]});
+ stagedSolver.step();
+ withoutPressure.step();
+ assert.ok(stagedSolver.driveWeightsBuf.some(weight=>weight>0),'the other branches still apply active pressure');
+ assert.ok(stagedSolver.phi.some((value,i)=>value!==withoutPressure.phi[i]),'the retained arrows should still move the solver field');
+ stagedSolver.advance(captureTime+.9);
+ assert.ok(stagedSolver.cityAttackArrows().some(arrow=>arrow.completedAt===captureTime));
+ while(stagedSolver.captureSnapshot().cityAttacks.length&&stagedSolver.time<120)stagedSolver.step();
+ assert.ok(stagedSolver.time<120,'the remaining branches should finish their own segments within the simulation');
+ stagedSolver.advance(stagedSolver.time+1.4);
+ assert.deepEqual(stagedSolver.cityAttackArrows(),[]);
+ stagedSolver.restoreSnapshot(checkpoint.tick,checkpoint.grid);
+ assert.deepEqual(stagedSolver.cityAttackArrows(),checkpoint.arrows);
+});
+
+test('short city orders start on every nearby arm of a folded front and exclude its distant bends',async()=>{
+ const {createCityAttackPlanner}=await loadBundle(`
+  export {createCityAttackPlanner} from './b-code-对战视频/viewer/city-attack-layout.ts';
+ `);
+ const width=61,height=61,cell=5000,domain=new Uint8Array(width*height).fill(1);
+ const grid={width,height,domain,bounds:[0,0,300000,300000]};
+ const drive={x:150000,y:150000,launchX:125000,launchY:150000,cityAttack:{layout:[27000,42000]}};
+ for(const arms of [2,3])for(const side of [1,-1]){
+  const phi=Float32Array.from(domain,(_,i)=>{
+   const x=i%width-30,y=Math.floor(i/width)-30;
+   const outside=x<=-5||x>=5||y>=20||(arms===3&&(y<=-20||x===0&&y<=-6));
+   return (outside?-1:1)*side*10000;
+  });
+  const planner=createCityAttackPlanner(grid,phi,drive,side);
+  const paths=planner.initialPaths();
+  const arm=([x,y])=>x<=125000?'west':x>=175000?'east':y>=180000?'north':'unexpected';
+  assert.deepEqual(new Set(paths.map(p=>arm(p.from))),new Set(arms===2?['west','east']:['west','east','north']));
+  assert.equal(planner.scope[50*width+30],0,'the distant connecting front receives no city pressure');
+  for(const path of paths){
+   const retry=planner.nextPath(path,path.from,[drive.x,drive.y],[],1);
+   assert.ok(retry);
+   assert.equal(arm(retry.from),arm(path.from));
+   for(const [x,y] of [path.from,path.to,retry.from,retry.to]){
+    assert.ok(planner.scope[Math.round((300000-y)/cell)*width+Math.round(x/cell)]);
+   }
+  }
+ }
+ // Nine fingers share a rear boundary outside the radius. The usual five-arrow
+ // density budget may limit extra arrows, but must not silence an entire finger.
+ const fingers=[18,21,24,27,30,33,36,39,42];
+ const comb=Float32Array.from(domain,(_,i)=>{
+  const row=Math.floor(i/width);
+  return row<=5||row<=22&&fingers.includes(i%width)?-10000:10000;
  });
+ const many=createCityAttackPlanner(grid,comb,{...drive,launchX:150000,launchY:190000,cityAttack:{layout:[70000,42000]}},1);
+ assert.deepEqual(new Set(many.initialPaths().map(p=>p.from[0]/cell)),new Set(fingers));
+ assert.equal(many.scope[5*width+30],0);
+});
+
+test('300 km city attacks design staggered routes along the selected continuous front only',async()=>{
+ const {NomosFrontModel,planCityAttack,resolveBattleOrders,expandOrderItems,cityAttackOrder}=await loadBundle(`
+  export {NomosFrontModel} from './b-code-对战视频/viewer/frontline-model.ts';
+  export {planCityAttack,resolveBattleOrders} from './b-code-对战视频/viewer/battle-orders.ts';
+  export {expandOrderItems} from './b-code-对战视频/viewer/battle-compiler-runtime.ts';
+  export {cityAttackOrder} from './b-code-对战视频/contracts/director.ts';
+ `);
+ const width=56,height=40,n=width*height,frontCol=9;
+ const domain=Uint8Array.from({length:n},(_,i)=>Math.floor(i/width)<24||Math.floor(i/width)>25?1:0);
+ const phi=Float32Array.from({length:n},(_,i)=>i%width<frontCol?-30000:30000);
+ const grid={bounds:[0,0,550000,390000],width,height,domain,phi,dt:.1,metric:1,
+  participants:['RedState','BlueState'],factions:{red:['RedState'],blue:['BlueState']},
+  pocketGeography:{capitals:[0,width-1,26*width,27*width-1]},
+  evidence:new Float32Array(n),nearest:Int32Array.from({length:n},(_,i)=>i),drives:[],cities:[],
+  dynamics:{seed:47,stableSeconds:3,temperature:0,correlationGroundMetres:10000,correlationSeconds:1.3,thermalSpeedGroundMetresPerSecond:1200},
+  campaign:{enabled:false,winner:'RedState',start:0,duration:120}};
+ const plan=planCityAttack(grid,i=>phi[i],{name:'FarCity',x:430000,y:310000},grid.factions);
+ const order={...cityAttackOrder(plan),id:'far-city',time:0};
+ const expand=order=>expandOrderItems(order,undefined,{modelData:grid,gridPhi:i=>phi[i]})[0];
+ const below=expand({...order,point:[0,0],target:[299999,0]});
+ const limit=expand({...order,point:[0,0],target:[300000,0]});
+ assert.equal(below.cityAttack.fullFront,false);
+ assert.equal(limit.cityAttack.fullFront,true);
+ assert.equal(limit.cityAttack.lateralScale,1.5);
+ const item=expand(order);
+ const [{drive}]=await resolveBattleOrders([item],{model:grid,factions:grid.factions,simTime:0,remaining:120,getPhi:i=>phi[i],probe:()=>({owner:'RedState'})});
+ const solver=new NomosFrontModel({...grid,drives:[drive]});
+ solver.step();
+ const branches=solver.captureSnapshot().cityAttacks[0][1].branches;
+ const rows=branches.map(({path})=>Math.round((390000-path.from[1])/10000));
+ assert.ok(Math.min(...rows)<=3&&Math.max(...rows)>=20&&rows.every(row=>row<24),JSON.stringify(rows));
+ assert.ok(new Set(branches.map(({path})=>path.start)).size>1,'branches should have separate launch times');
+ assert.ok(new Set(branches.map(({path:{from,to}})=>Math.atan2(to[1]-from[1],to[0]-from[0]))).size>1,'axes should vary with the target and front');
+ assert.ok(solver.cityAttackArrows().length>0&&solver.cityAttackArrows().length<branches.length,'only the first batch should appear when the order begins');
+ solver.advance(12);
+ for(const row of [1,12,22])assert.ok(solver.phi[row*width+frontCol]<0,`selected front should advance at row ${row}`);
+ assert.ok(solver.phi.subarray(26*width).every((value,i)=>(value<0)===(phi[26*width+i]<0)),'the disconnected front should retain its ownership');
+});
+
+test('city attack advances into opposing land on a perpendicular flank',async()=>{
+ const {NomosFrontModel,planCityAttackPaths}=await loadBundle(`
+  export {NomosFrontModel} from './b-code-对战视频/viewer/frontline-model.ts';
+  export {planCityAttackPaths} from './b-code-对战视频/viewer/city-attack-layout.ts';
+ `);
+ const width=51,height=31,n=width*height;
+ const domain=new Uint8Array(n),phi=new Float32Array(n).fill(30000);
+ const launch=15*width+8,edge=13*width+8,objective=15*width+40;
+ for(const row of [12,13,14,15])domain[row*width+8]=1;
+ domain[objective]=1;
+ phi[launch]=-30000;
+ const drive={kind:'attack',actor:'RedState',cityPush:true,untilTarget:true,guaranteed:true,
+  cityAttack:{layout:[60000,20000],arrowWidth:3},launchX:80000,launchY:150000,
+  x:400000,y:150000,targetX:400000,targetY:150000,sectorMetres:20000,headingDegrees:0,
+  pressureGroundMetresPerSecond:8500,start:0,duration:30,rampSeconds:1};
+ const grid={bounds:[0,0,500000,300000],width,height,domain,phi,dt:0.1,metric:1,
+  participants:['RedState','BlueState'],factions:{red:['RedState'],blue:['BlueState']},
+  evidence:new Float32Array(n),nearest:Int32Array.from({length:n},(_,i)=>i),drives:[drive],cities:[],
+  dynamics:{seed:47,stableSeconds:3,temperature:0,correlationGroundMetres:10000,correlationSeconds:1.3,thermalSpeedGroundMetresPerSecond:1200},
+  campaign:{enabled:false,winner:'RedState',start:0,duration:30}};
+ assert.deepEqual(planCityAttackPaths(grid,phi,drive,1),[{from:[80000,150000],to:[80000,180000]}]);
+ const solver=new NomosFrontModel(grid);
+ solver.advance(6);
+ assert.ok(solver.phi[edge]<0,'pressure should advance through the side-facing front');
+ assert.ok(solver.phi[objective]>0,'flank pressure should stay within the local corridor');
 });
 
 test('summarizeTelemetry returns distance-tiered cities (near includes minor, far only major) without anchors',async()=>{

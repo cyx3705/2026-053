@@ -143,6 +143,14 @@ async function ensureEpochTick(ep:EpochWorkerState,targetTick:number,checkToken:
 }
 
 async function handleMessage(msg:WorkerInput|ExportWorkerInput){
+ if(msg.type==='read-field'){
+  if(model){
+   const field=Float32Array.from(model.phi);
+   msg.reply.postMessage({field},[field.buffer]);
+  }else msg.reply.postMessage({error:'战线尚未就绪'});
+  msg.reply.close();
+  return;
+ }
  if(msg.type==='save-round'||msg.type==='restore-round'){
   try{
    await regionsPromise;

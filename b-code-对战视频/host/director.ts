@@ -1,5 +1,5 @@
 import {COUNTRY_ALIASES,ISO_COUNTRY_META} from '../../b-code-对战宿主/src/country-names.js';
-import {cityPressureOrder,countryColorChronicle,type CountryColorInput} from '../contracts/director.js';
+import {cityAttackOrder,countryColorChronicle,type CountryColorInput} from '../contracts/director.js';
 import {allianceChanges,applyAllianceChanges,closedDraft,finishedFactionTransition,finishedTreaty,inSettlementTheater,type WarFactions,settlementEnd,settlementSubject,statusQuoPreview,type AreaSelection,type ArbitrationCandidate,type ArbitrationCommand,type ArbitrationCountyListResult,type ArbitrationState,type ParcelEdit,type FactionSide,type FactionTransition,type Settlement} from '../contracts/settlement.js';
 import {launchRenderBrowser,type Browser,type Page} from '../../b-code-对战宿主/src/render-browser.js';
 import {randomUUID} from 'node:crypto';
@@ -19,7 +19,6 @@ import {
  REFERENCE_GRID_CELL_METRES,
  SITUATION_DISPLAY_SECONDS,
  computeEncirclementJudgmentMetres,
- computeMaxCityAdvanceDistanceFromCellMetres,
  computePointPressurePhysics,
  createEmptyBattleScript,
  defaultRoundEventOffset,
@@ -314,14 +313,12 @@ function computeBattleGuidance(tel:BattleTelemetry,_duration:number):BattleGuida
  const cellMetres=tel.gridCellMetres&&tel.gridCellMetres>0?tel.gridCellMetres:Math.max(REFERENCE_GRID_CELL_METRES,Math.round(spanWorld/260));
  const {scaleAttenuation,pressureSpeedMultiplier}=computePointPressurePhysics(50,cellMetres);
  const encirclementJudgmentKm=Number((computeEncirclementJudgmentMetres(cellMetres)/1000).toFixed(1));
- const maxCityAdvanceKm=Math.round(computeMaxCityAdvanceDistanceFromCellMetres(b,cellMetres)/1000);
  return{
   theaterSpanKm:{width:Math.round(widthMeters/1000),height:Math.round(heightMeters/1000)},
   gridCellKm:Number((cellMetres/1000).toFixed(2)),
   scaleAttenuation:Number(scaleAttenuation.toFixed(3)),
   pressureSpeedMultiplier:Number(pressureSpeedMultiplier.toFixed(3)),
   encirclementJudgmentKm,
-  maxCityAdvanceKm,
   pressureRange:[0,100],
   recommendedProbePressure0to100:[20,35],
   recommendedSteadyPressure0to100:[45,65],
@@ -330,7 +327,7 @@ function computeBattleGuidance(tel:BattleTelemetry,_duration:number):BattleGuida
   notes:[
    '箭头工具已移除，改为在战线可选点施加 0–100 推进压力（point + pressure）。双方使用各自不同的候选点分布，均位于自己地图凹陷处（R0..Rn 为红方凹陷处，B0..Bn 为蓝方凹陷处），不在突出部布点，从而避免长纵深尖刺战线。',
    `当前地面网格约 ${(cellMetres/1000).toFixed(2)} km，点位施压速度乘数为 ${pressureSpeedMultiplier.toFixed(3)}。口袋与边缘包围判定距离约 ${encirclementJudgmentKm} km。`,
-   `目标城市推演（cityAdvances）通过城市周围向心压力场推进（无箭头），且仅限距离当前战线 ${maxCityAdvanceKm} km 以内的敌方前沿城市；禁止选择过远的后方城市。`,
+   '使用 nomos_attack_city 进攻战区内的城市。推进分阶段执行，地图显示当前阶段的阵营箭头，攻占目标后停止。',
    '仅需在 commands 或 pressures 中填写本轮需要施压的 R*/B*/ER*/EB* 锚点，未提及的锚点默认 0（不推进）；也可填 0 显式确认不动。',
    '战线施压（commands / pressures）只做推演、不再自动生成「战线推进 / 口袋合围」等默认字样；地图烘焙字样只能由模型通过 commands[].event、events 或 nomos_write_situation 主动指定具体战况短句。',
    '每轮可合批写入 2–3 条事件，未指定时间时相隔 0.5 秒。只写一条时默认提前停步，便于下一轮接上。显式 stepMode="next_event" 仍推进到最近结束点。',
@@ -1313,29 +1310,6 @@ function rosterCountryId(country:string){
   });
  }
 
- async advanceCityOrder(input:{city:string;pickedWorld?:Point;side?:'red'|'blue';duration?:number;pressure?:number;maxDistanceKm?:number}){
-  return this.runLocked(async()=>{
-   if(!this.script||!this.telemetry||this.script.settlement||this.arbitrationSession)throw Error('当前无法下达城市推进');
-   const page=await this.ensureSession();
-   const plan=await page.evaluate(arg=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.planCityAdvance!(arg),input);
-   const cityLabel=plan.city.zhName||plan.city.name;
-   const order:BattleOrderEntry={...cityPressureOrder(plan),id:'ord-'+(++this.seq),time:this.telemetry.time};
-   const result=await page.evaluate(({orders,c})=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.issueOrders(orders,c),{orders:[order],c:this.frameConfig()});
-   if(!result.resolvedCount)throw Error(`未能向「${cityLabel}」施加有效周围压力`);
-   this.script.orders.push(order);
-   this.telemetry=result.telemetry;
-   sortBattleScript(this.script);
-   await this.persistDraft();
-   return{
-    city:plan.city,
-    side:plan.side,
-    cityLabel,
-    frontDistanceKm:plan.frontDistanceKm,
-    maxFrontDistanceKm:plan.maxFrontDistanceKm,
-    pressure:plan.pressure
-   };
-  });
- }
  private readonly draftDirectory:string;
  private readonly draftGeometryAssets:DraftGeometryAssets={cache:new WeakMap()};
  private checkpoints:DirectorCheckpointStore;
@@ -2330,6 +2304,7 @@ function rosterCountryId(country:string){
   expectedRevision?:number;
   attacks:Array<{
    city:string;
+   pickedWorld?:Point;
    side?:'red'|'blue';
    title:string;
    text?:string;
@@ -2364,20 +2339,14 @@ function rosterCountryId(country:string){
 
    for(const atk of params.attacks){
     if(!atk||typeof atk.city!=='string'||!atk.city.trim())throw Error('attacks[].city 不能为空');
+    if(atk.pickedWorld!==undefined&&(!Array.isArray(atk.pickedWorld)||atk.pickedWorld.length!==2||
+     !atk.pickedWorld.every(n=>Number.isFinite(n)&&Math.abs(n)<=2.1e7)))throw Error('无效的城市位置');
     assertModelEventContent(atk.title,atk.text);
-    const plan=await page.evaluate(arg=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.planCityAdvance!(arg),{
-     city:atk.city.trim(),
-     ...(atk.side?{side:atk.side}:{}),
-     pressure:78,
-     duration:300,
-     allowDistant:true,
-     guaranteed:true,
-     untilTarget:true,
-     staged:true
-    });
+    const plan=await page.evaluate(arg=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.planCityAttack(arg),
+     {city:atk.city.trim(),side:atk.side,pickedWorld:atk.pickedWorld});
     const delay=Math.max(0,atk.delaySeconds??0);
     const cmdTime=Math.max(t,t+delay);
-    const entry:BattleOrderEntry={...cityPressureOrder(plan),id:'ord-'+(++localSeq),time:cmdTime};
+    const entry:BattleOrderEntry={...cityAttackOrder(plan),id:'ord-'+(++localSeq),time:cmdTime};
     resolvedEntries.push(entry);
 
     let sitTime=cmdTime;
@@ -2467,15 +2436,6 @@ function rosterCountryId(country:string){
    path?:unknown;
   }>;
   pressures?:Record<string,number>;
-  cityAdvances?:Array<{
-   city:string;
-   side?:'red'|'blue';
-   pressure?:number;
-   duration?:number;
-   untilTarget?:boolean;
-   delaySeconds?:number;
-   event?:DirectorEventInput;
-  }>;
   dynamics?:{fieldStrength?:number;temperature?:number;temperatureMin?:number;surgeKm?:number};
   situation?:DirectorEventInput;
   events?:DirectorEventInput[];
@@ -2563,7 +2523,7 @@ function rosterCountryId(country:string){
     ...Object.entries(params.pressures??{}).map(([point,pressure])=>({point,pressure}))
    ];
    const hasWarFactions=Boolean((baseTel.factions?.red?.length&&baseTel.factions?.blue?.length)||(!baseTel.factions&&baseTel.participants.length>=2));
-   if((mergedCommands.length||params.cityAdvances?.length)&&!hasWarFactions){
+   if(mergedCommands.length&&!hasWarFactions){
     const pendingWarTr=this.script.transitions?.find(tr=>tr.kind==='alliance'&&t>=tr.time-1e-6&&t<tr.time+tr.duration-1e-4);
     if(pendingWarTr){
      throw Error(`宣战转场尚未结束，请先推进至 T+${(pendingWarTr.time+pendingWarTr.duration).toFixed(1)}s 获取交战锚点后再下达军事指令。`);
@@ -2674,39 +2634,6 @@ function rosterCountryId(country:string){
        time:cmdTime+Math.max(0,raw.event.delaySeconds??0),
        title:raw.caption,point:snapFrontlinePoint(defaultPointForOrder(entry),evSide),
        side:evSide,orderId:entry.id,orderKind:entry.kind
-      });
-     }
-    }
-   }
-
-   if(params.cityAdvances?.length){
-    for(const ca of params.cityAdvances){
-     if(!ca||typeof ca.city!=='string'||!ca.city.trim())throw Error('cityAdvances[].city 不能为空');
-     const untilTarget=ca.untilTarget!==false&&ca.duration===undefined;
-     const plan=await page.evaluate(arg=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.planCityAdvance!(arg),{
-      city:ca.city,
-      ...(ca.side?{side:ca.side}:{}),
-      ...(ca.duration!==undefined?{duration:ca.duration}:untilTarget?{duration:180}:{}),
-      ...(ca.pressure!==undefined?{pressure:ca.pressure}:{})
-     });
-     if(untilTarget)plan.untilTarget=true;
-     const cmdTime=Math.max(t,t+Math.max(0,ca.delaySeconds??0));
-     const entry:BattleOrderEntry={...cityPressureOrder(plan),id:'ord-'+(++localSeq),time:cmdTime};
-     resolvedEntries.push(entry);
-     if(ca.event){
-      const pool=baseTel.anchors.filter(a=>a.side===plan.side);
-      const list=pool.length?pool:baseTel.anchors;
-      let snapPt=plan.city.world;
-      if(list.length){
-       let bestD=Infinity;
-       for(const a of list){
-        const d=Math.hypot(a.world[0]-plan.city.world[0],a.world[1]-plan.city.world[1]);
-        if(d<bestD){bestD=d;snapPt=a.world;}
-       }
-      }
-      addEvent(ca.event,{
-       time:cmdTime+Math.max(0,ca.event.delaySeconds??0),
-       title:entry.caption,point:snapPt,side:plan.side,orderId:entry.id,orderKind:entry.kind
       });
      }
     }

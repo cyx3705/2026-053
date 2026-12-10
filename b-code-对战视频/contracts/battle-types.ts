@@ -98,6 +98,35 @@ export interface CityAttackArrow {
   side: 'red' | 'blue';
   from: Point;
   to: Point;
+  width: number;
+  completedAt?: number;
+}
+
+export const CITY_ATTACK_ARROW_HOLD=1;
+export const CITY_ATTACK_ARROW_FADE=.25;
+
+export type CityAttackLayout=[halfWidth:number,spacing:number];
+export interface CityAttackPath {
+ from:Point;
+ to:Point;
+ start:number;
+ coverageMetres?:number;
+}
+
+export interface CityAttackBranchProgress {
+ path:CityAttackPath;
+ active:boolean;
+ retryAt:number;
+ retries?:number;
+ anchor?:Point;
+ goal?:Point;
+}
+
+export interface CityAttackHold {
+ driveIndex:number;
+ path:CityAttackPath;
+ completedAt:number;
+ pressure:number;
 }
 
 export interface RenderRequest {
@@ -165,6 +194,7 @@ export type WorkerInput =
       countryPolygons?: Record<string, [number, number][][][]>;
     }
   | { type: 'time'; time: number; revision: number; gpuMode?: boolean }
+  | { type: 'read-field'; reply: MessagePort }
   | { type: 'probe'; id: number; x: number; y: number };
 
 export type PackedDomainMask = {
@@ -193,7 +223,7 @@ export interface Drive {
   cityPush?: boolean;
   guaranteed?: boolean;
   untilTarget?: boolean;
-  cityAttackStage?: { orderId: string; index: number; objective: Point };
+  cityAttack?: { layout: CityAttackLayout; arrowWidth: number; lateralScale?: number; fullFront?: boolean };
   launchX?: number;
   launchY?: number;
   targetX?: number;
@@ -256,6 +286,9 @@ export interface GridSnapshot {
   pocketDrives?: SnapshotDrive[];
   nextPocketDriveSeq?: number;
   driveCompletedAt?: number[];
+  cityAttacks?: [driveIndex:number,{ branches:CityAttackBranchProgress[]; retryAt:number; cityReached:boolean }][];
+  cityAttackScopes?: [driveIndex:number,cells:Uint8Array][];
+  cityAttackHolds?: CityAttackHold[];
   fieldStrength?: number;
   temperatureStrength?: number;
   temperatureMin?: number;
@@ -327,7 +360,7 @@ export interface Scenario {
     pointPush?: boolean;
     encirclePush?: boolean;
     cityPush?: boolean;
-    cityAttackStage?: Drive['cityAttackStage'];
+    cityAttack?: Drive['cityAttack'];
     guaranteed?: boolean;
     from?: number[];
     to?: number[];

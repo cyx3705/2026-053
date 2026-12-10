@@ -16,7 +16,7 @@ import {nomosFont} from '../../../2026-052-NomosCore/b-code-图引擎/src/dom.js
 import {GlobeCamera,MERCATOR_WORLD_WIDTH,type GlobeFrame} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
 import {projectEventPoint} from './situation-hud.js';
 import type {Bounds,Camera,ControlRegionEntry,GridModel,Point,Scene,ScenarioSituation} from '../contracts/battle-types.js';
-import type {BattleOrderItem} from './battle-orders.js';
+import {CITY_ATTACK_FULL_FRONT_METRES,cityAttackDistanceScale,type BattleOrderItem} from './battle-orders.js';
 import {changesBattlefield,type FactionTransition,type SplitEntitySpec,type WarFactions} from '../contracts/settlement.js';
 import {
  CITY_ZH_NAMES,
@@ -633,13 +633,11 @@ export function expandOrderItems(
    // resolveBattleOrders computes the city multiplier and per-frontline local scale for commands emitted by either input.
    pressureGroundMetresPerSecond:isCity&&order.cityPush?undefined:scaledPressureMps
   };
-  if(!isCity||!order.cityPush||!order.cityWaypoints||!order.point||!order.target)return [item];
-  const legs=[order.point,...order.cityWaypoints,order.target];
-  return legs.slice(1).map(([x,y],index)=>({
-   ...item,untilTarget:true,
-   point:{x:legs[index][0],y:legs[index][1]},target:{x,y},
-   cityAttackStage:{orderId:order.id,index,objective:order.target!}
-  }));
+  if(!isCity||!order.cityPush||!order.cityAttackLayout||!order.point||!order.target)return [item];
+  const distance=computeGeographicDistanceMetres(order.point,order.target);
+  const arrowWidth=2+2.4*cityAttackDistanceScale(distance);
+  const lateralScale=1+.5*Math.min(1,distance/CITY_ATTACK_FULL_FRONT_METRES);
+  return [{...item,untilTarget:true,cityAttack:{layout:order.cityAttackLayout,arrowWidth,lateralScale,fullFront:distance>=CITY_ATTACK_FULL_FRONT_METRES}}];
  }
  if(order.kind==='attack'||order.kind==='defend'){
   if(!order.from||!order.to)return [];

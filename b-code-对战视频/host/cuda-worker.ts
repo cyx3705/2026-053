@@ -85,12 +85,12 @@ parentPort!.on('message',async(input)=>{
   if(msg.type==='init'||msg.type==='restore-export'||msg.type==='restore-round')lastField=undefined;
   outputs=[];
   let reply:unknown;
-  const checkpoint=msg.type==='capture-export'||msg.type==='restore-export'||msg.type==='save-round'||msg.type==='restore-round';
-  if(checkpoint)msg.reply={postMessage:(value:unknown)=>{reply=value;},close(){}};
+  const hasReply=msg.type==='read-field'||msg.type==='capture-export'||msg.type==='restore-export'||msg.type==='save-round'||msg.type==='restore-round';
+  if(hasReply)msg.reply={postMessage:(value:unknown)=>{reply=value;},close(){}};
   await globals.self.onmessage({data:msg});
   const failure=outputs.find((v:any)=>v.type==='solver-error') as {message:string}|undefined;
   if(failure)throw Error(failure.message);
-  const data=checkpoint?new Uint8Array(await packSolverPacket(reply).arrayBuffer()):encode(outputs);
+  const data=hasReply?new Uint8Array(await packSolverPacket(reply).arrayBuffer()):encode(outputs);
   outputs=[];
   parentPort!.postMessage({data,stats},[data.buffer]);
  }catch(error){parentPort!.postMessage({error:String(error)});}

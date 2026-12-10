@@ -1,5 +1,4 @@
-import {cityPressureOrder} from '../contracts/director.js';
-import {indexFrontDistance} from './front-distance.js';
+import type {CityAttackPlan} from '../contracts/director.js';
 import {analyzeFrontlineComponents,findNearestFrontlineComponent,type FrontlineComponentAnalysis,type FrontlineComponentInfo} from './front-components.js';
 import type {Drive,GridModel,Point,Scenario,Scene} from '../contracts/battle-types.js';
 import {
@@ -8,7 +7,6 @@ import {
  computeFrontlineOrderModifiers,
  computeGeographicDistanceMetres,
  computeGeographicGridCellMetres,
- computeMaxCityAdvanceDistanceMetres,
  computePointPressurePhysics
 } from '../contracts/battle-script.js';
 import type {WarFactions} from '../contracts/settlement.js';
@@ -24,7 +22,7 @@ export interface BattleOrderItem {
  pointPush?:boolean;
  encirclePush?:boolean;
  cityPush?:boolean;
- cityAttackStage?:Drive['cityAttackStage'];
+ cityAttack?:Drive['cityAttack'];
  guaranteed?:boolean;
  untilTarget?:boolean;
  kind?:'attack'|'defend'|'pressure'|'encircle';
@@ -193,7 +191,8 @@ export async function resolveBattleOrders(items:BattleOrderItem[],{
    const mods=computeFrontlineOrderModifiers(localSpanKm);
    const phys=computePointPressurePhysics(item.pressure??(isCity?80:isEnc?75:50),geoCellMetres,solverCellMetres);
    const scaledPressureMps=Math.round(phys.pressureGroundMetresPerSecond*mods.speedScale);
-   const pressureMps=item.pressureGroundMetresPerSecond??(isCity?Math.round(scaledPressureMps*(isGuaranteed?1.35:1.5)):scaledPressureMps);
+   const rawPressureMps=item.pressureGroundMetresPerSecond??(isCity?Math.round(scaledPressureMps*(isGuaranteed?1.35:1.5)):scaledPressureMps);
+   const pressureMps=item.cityAttack?rawPressureMps*.28125:rawPressureMps;
    if(phys.pressure===0||pressureMps<=0){noPush++;continue;}
    const rawGapSolverM=tgt?Math.hypot(tgt.x-origin.x,tgt.y-origin.y)/metric:0;
    const encCapSolverM=(computeEncirclementJudgmentMetres(geoCellMetres)/Math.max(1,geoCellMetres))*solverCellMetres*1.2*mods.sectorScale;
@@ -236,7 +235,7 @@ export async function resolveBattleOrders(items:BattleOrderItem[],{
     }
    }
    if(isCity&&tgt){
-    const drive:Drive={kind:'attack',cityPush:true,...(isGuaranteed?{guaranteed:true}:{}),...(item.untilTarget?{untilTarget:true,targetX:tgt.x,targetY:tgt.y}:{}),...(item.cityAttackStage?{cityAttackStage:item.cityAttackStage}:{}),launchX:origin.x,launchY:origin.y,actor:owner,x:tgt.x,y:tgt.y,headingDegrees:heading,start:itemStart,duration:dur,rampSeconds:item.cityAttackStage?.index?0.5:1,lengthMetres:0,sectorMetres:sector,pressureGroundMetresPerSecond:pressureMps};
+    const drive:Drive={kind:'attack',cityPush:true,...(isGuaranteed?{guaranteed:true}:{}),...(item.untilTarget?{untilTarget:true,targetX:tgt.x,targetY:tgt.y}:{}),...(item.cityAttack?{cityAttack:item.cityAttack}:{}),launchX:origin.x,launchY:origin.y,actor:owner,x:tgt.x,y:tgt.y,headingDegrees:heading,start:itemStart,duration:dur,rampSeconds:1,lengthMetres:0,sectorMetres:sector,pressureGroundMetresPerSecond:pressureMps};
     resolved.push({drive,command:{...drive,id:'city-pressure-',kind:'pressure',cityPush:true,...(isGuaranteed?{guaranteed:true}:{}),caption:item.caption||'',side:resolvedSide,point:[origin.x,origin.y],target:[tgt.x,tgt.y],pressure:phys.pressure,...(item.orderId?{orderId:item.orderId}:{}),...(item.orderKind?{orderKind:item.orderKind}:{})}});
     continue;
    }
@@ -434,153 +433,65 @@ export function resolveTargetCity(
  return best;
 }
 
-export function planCityAdvancePressure(
+export const CITY_ATTACK_FULL_FRONT_METRES=300000;
+
+export function cityAttackDistanceScale(distanceMetres:number){
+ return Math.min(1,distanceMetres/220000);
+}
+
+export function planCityAttack(
  model:GridModel,
  getPhi:(index:number)=>number,
  target:ResolvedTargetCity,
- opts?:{
-  factions?:WarFactions;
-  side?:'red'|'blue';
-  duration?:number;
-  pressure?:number;
-  maxDistanceMetres?:number;
-  allowDistant?:boolean;
-  guaranteed?:boolean;
-  untilTarget?:boolean;
-  staged?:boolean;
-  candidates?:CityCandidate[];
- }
-){
- const b=model.bounds,w=model.width,h=model.height,metric=model.metric||1;
+ factions:WarFactions,
+ side?:'red'|'blue'
+):CityAttackPlan{
+ const {bounds:b,width:w,height:h,domain:dom}=model;
  const dx=(b[2]-b[0])/(w-1),dy=(b[3]-b[1])/(h-1);
  const cityLabel=target.zhName||target.name;
  if(target.x<b[0]||target.x>b[2]||target.y<b[1]||target.y>b[3]){
   throw Error(`目标城市「${cityLabel}」不在当前交战区范围内`);
  }
- const tgx=Math.max(0,Math.min(w-1,Math.round((target.x-b[0])/dx)));
- const tgy=Math.max(0,Math.min(h-1,Math.round((b[3]-target.y)/dy)));
- const phiTarget=getPhi(tgy*w+tgx);
- const targetSign=phiTarget>=0?1:-1;
- const attackerSide:'red'|'blue'=targetSign>0?'red':'blue';
- if(opts?.side&&opts.side!==attackerSide){
-  throw Error(`目标城市「${cityLabel}」已在本方控制区内`);
- }
- const actor=attackerSide==='red'
-  ?(opts?.factions?.red[0]??model.participants?.[0]??'red')
-  :(opts?.factions?.blue[0]??model.participants?.[1]??'blue');
+ const tgx=Math.round((target.x-b[0])/dx),tgy=Math.round((b[3]-target.y)/dy);
+ const targetIndex=tgy*w+tgx;
+ const targetIsRed=getPhi(targetIndex)<0;
+ const attackerSide=targetIsRed?'blue':'red';
+ if(side&&side!==attackerSide)throw Error(`目标城市「${cityLabel}」已在本方控制区内`);
+ const actor=factions[attackerSide][0];
+ if(!actor)throw Error('进攻城市需要有效的交战阵营');
 
- type FrontCell={gx:number;gy:number;x:number;y:number;dist:number;geoDist:number;compId:number};
- const allFront:FrontCell[]=[];
- const dom=model.domain;
- const analysis=analyzeFrontlineComponents({width:w,height:h,bounds:b,domain:dom,phiAt:getPhi});
- const tgtPt:Point=[target.x,target.y];
+ const targetPt:Point=[Math.round(target.x),Math.round(target.y)];
+ const enemy=(i:number)=>dom[i]&&(getPhi(i)<0)===targetIsRed;
+ const pointAt=(gx:number,gy:number):Point=>[
+  Math.max(Math.ceil(b[0]),Math.min(Math.floor(b[2]),Math.round(b[0]+gx*dx))),
+  Math.max(Math.ceil(b[1]),Math.min(Math.floor(b[3]),Math.round(b[3]-gy*dy)))
+ ];
+ const onAttackFront=(gx:number,gy:number)=>{
+  const i=gy*w+gx;
+  return dom[i]&&!enemy(i)&&((gx>0&&enemy(i-1))||(gx<w-1&&enemy(i+1))||(gy>0&&enemy(i-w))||(gy<h-1&&enemy(i+w)));
+ };
+ let nearest:{point:Point;distance:number}|undefined;
  for(let gy=0;gy<h;gy++){
   for(let gx=0;gx<w;gx++){
-   const idx=gy*w+gx;
-   if(!dom[idx]||getPhi(idx)*targetSign>=0)continue;
-   let touchesEnemy=false;
-   for(const [ox,oy] of [[1,0],[-1,0],[0,1],[0,-1]]){
-    const nx=gx+ox,ny=gy+oy;
-    if(nx<0||nx>=w||ny<0||ny>=h)continue;
-    const ni=ny*w+nx;
-    if(dom[ni]&&getPhi(ni)*targetSign>=0){touchesEnemy=true;break;}
-   }
-   if(!touchesEnemy)continue;
-   const x=b[0]+gx*dx,y=b[3]-gy*dy;
-   const dist=Math.hypot(target.x-x,target.y-y);
-   const geoDist=computeGeographicDistanceMetres([x,y],tgtPt);
-   allFront.push({gx,gy,x,y,dist,geoDist,compId:analysis.frontCompId[idx]});
+   if(!onAttackFront(gx,gy))continue;
+   const point=pointAt(gx,gy);
+   const distance=computeGeographicDistanceMetres(point,targetPt);
+   if(!nearest||distance<nearest.distance)nearest={point,distance};
   }
  }
- if(!allFront.length){
-  throw Error(`未能定位朝向「${cityLabel}」的有效战线`);
- }
+ if(!nearest)throw Error(`未能定位朝向「${cityLabel}」的有效战线`);
 
- let nearest=allFront[0];
- for(const c of allFront)if(c.geoDist<nearest.geoDist)nearest=c;
- const localComp=nearest.compId>=0?analysis.components[nearest.compId]:undefined;
- const scopedFront=nearest.compId>=0?allFront.filter(c=>c.compId===nearest.compId):allFront;
- const activeFront=scopedFront.length?scopedFront:allFront;
- const mods=computeFrontlineOrderModifiers(localComp?.spanKm??0);
- const frontDistGeoM=nearest.geoDist;
- const baseMaxDistGeoM=computeMaxCityAdvanceDistanceMetres(b,w,h);
- const maxDistGeoM=opts?.maxDistanceMetres??Math.min(350000,Math.round(baseMaxDistGeoM*mods.sectorScale));
- if(!opts?.allowDistant&&frontDistGeoM>maxDistGeoM){
-  let suggestions='';
-  if(opts?.candidates?.length){
-   const nearby:{label:string;km:number}[]=[];
-   const nearestFront=indexFrontDistance(allFront.map(f=>[f.x,f.y]));
-   for(const cand of collectDedupedCities(opts.candidates)){
-    if(cand.x<b[0]||cand.x>b[2]||cand.y<b[1]||cand.y>b[3])continue;
-    const cgx=Math.max(0,Math.min(w-1,Math.round((cand.x-b[0])/dx)));
-    const cgy=Math.max(0,Math.min(h-1,Math.round((b[3]-cand.y)/dy)));
-    const cidx=cgy*w+cgx;
-    if(!dom[cidx]||(getPhi(cidx)>=0?1:-1)!==targetSign)continue;
-    const minG=nearestFront([cand.x,cand.y],maxDistGeoM);
-    if(minG<=maxDistGeoM){
-     nearby.push({label:cand.zhName||cand.name,km:Math.round(minG/1000)});
-    }
-   }
-   nearby.sort((a,b0)=>a.km-b0.km);
-   if(nearby.length){
-    suggestions=nearby.slice(0,5).map(n=>`${n.label}(${n.km}km)`).join('、');
-   }
-  }
-  throw Error(`目标城市「${cityLabel}」距离当前战线约 ${Math.round(frontDistGeoM/1000)} km，超过允许上限（${Math.round(maxDistGeoM/1000)} km），城市不允许距离战线过远${suggestions?`（当前可选前沿目标：${suggestions}）`:''}`);
- }
-
- const cellWorld=Math.min(dx,dy);
- const bandLimit=Math.max(nearest.dist*1.45,nearest.dist+cellWorld*5);
- let sumW=0,sumX=0,sumY=0;
- for(const c of activeFront){
-  if(c.dist>bandLimit)continue;
-  const wCell=1/Math.max(cellWorld,c.dist);
-  sumW+=wCell;sumX+=c.x*wCell;sumY+=c.y*wCell;
- }
- const approachX=sumW>0?sumX/sumW:nearest.x;
- const approachY=sumW>0?sumY/sumW:nearest.y;
-
- const guaranteed=Boolean(opts?.guaranteed);
- const untilTarget=opts?.untilTarget??guaranteed;
- const duration=opts?.duration??(guaranteed?300:18);
- const pressure=Math.max(10,Math.min(100,Math.round(opts?.pressure??(guaranteed?78:80))));
- const solverCellMetres=cellWorld/metric;
- const geoCellMetres=computeGeographicGridCellMetres(b,w,h);
- const phys=computePointPressurePhysics(pressure,geoCellMetres,solverCellMetres);
- const pressureGroundMetresPerSecond=Math.round(phys.pressureGroundMetresPerSecond*mods.speedScale*(guaranteed?1.35:1.5));
- const sectorMetres=guaranteed
-  ?Math.round(Math.min(115000,Math.max(phys.sectorMetres*mods.sectorScale,solverCellMetres*5.0,42000)))
-  :Math.round(Math.max(phys.sectorMetres*mods.sectorScale,solverCellMetres*4.5,26000,(nearest.dist/metric)*1.28+solverCellMetres*3.0));
- const point:Point=opts?.staged?[Math.round(nearest.x),Math.round(nearest.y)]:[Math.round(approachX),Math.round(approachY)];
- const targetPt:Point=[Math.round(target.x),Math.round(target.y)];
- const cityWaypoints:Point[]=[];
- if(opts?.staged){
-  const count=Math.min(6,Math.ceil(frontDistGeoM/Math.max(65000,geoCellMetres*4)));
-  let previous=-1;
-  for(let stage=1;stage<count;stage++){
-   const f=stage/count;
-   const x=point[0]+(targetPt[0]-point[0])*f,y=point[1]+(targetPt[1]-point[1])*f;
-   const gx=Math.round((x-b[0])/dx),gy=Math.round((b[3]-y)/dy),idx=gy*w+gx;
-   if(idx===previous||idx===tgy*w+tgx||!dom[idx]||model.sea?.[idx]||(getPhi(idx)<0)===(attackerSide==='red'))continue;
-   cityWaypoints.push([Math.round(b[0]+gx*dx),Math.round(b[3]-gy*dy)]);
-   previous=idx;
-  }
- }
- const plan={
+ const {point}=nearest;
+ const length=Math.hypot(targetPt[0]-point[0],targetPt[1]-point[1]);
+ const cell=Math.max(dx,dy);
+ const size=cityAttackDistanceScale(nearest.distance);
+ const spread=Math.max(cell*1.25,Math.min(70000,cell*(1.7+6*size),length*.34));
+ const sectorMetres=Math.max(1,Math.round(cell*(2+1.1*size)/model.metric));
+ return {
   city:{name:target.name,...(target.zhName?{zhName:target.zhName}:{}),world:targetPt},
-  side:attackerSide,actor,point,target:targetPt,pressure,duration,
-  ...(untilTarget?{untilTarget:true}:{}),
-  ...(guaranteed?{guaranteed:true}:{}),
-  sectorMetres,
-  frontDistanceKm:Math.round(frontDistGeoM/1000),
-  maxFrontDistanceKm:Math.round(maxDistGeoM/1000),
-  ...(opts?.staged?{cityWaypoints}:{}),
+  side:attackerSide,actor,point,sectorMetres,
+  cityAttackLayout:[Math.round(spread*5),Math.round(spread*2)],
  };
- const item:BattleOrderItem={
-  ...cityPressureOrder(plan),pressureGroundMetresPerSecond,
-  point:{x:point[0],y:point[1]},target:{x:targetPt[0],y:targetPt[1]},
- };
- return {...plan,items:[item]};
 }
 
 /** Plans a single-point pincer encirclement: the clicked point lies on the side to be encircled, and two flanking wings advance from the opposite frontline to enclose it. */

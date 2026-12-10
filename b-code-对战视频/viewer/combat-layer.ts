@@ -13,6 +13,7 @@ import {deferBackgroundUploads} from '../../../2026-052-NomosCore/b-code-图引�
 import {apiFetch} from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js';
 import {EARTH_R,MERCATOR_WORLD_WIDTH as worldWidth,wrapLon,type GlobeFrame} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
 import type {CombatToolMode} from './combat-arrows.js';
+import type {ResolvedTargetCity} from './battle-orders.js';
 import {controlWidget,temperatureRange} from '../../b-code-对战宿主/ui/control-widget.js';
 import {controls} from '../../b-code-对战宿主/contracts/viewer-controls.js';
 import type {PanelCommand,ViewerSnapshot} from '../../b-code-对战宿主/contracts/panel.js';
@@ -42,10 +43,10 @@ export interface RecordHost{
   set arrowMode(v:boolean){this.setToolMode(v?(this.toolMode==='none'?'single':this.toolMode):'none');}
   setToolMode(mode:'none'|CombatToolMode){this.pickingCity=false;if(this.toolMode===mode)return;this.toolMode=mode;this.onModeReset?.();this.update();}
   onModeReset?:()=>void;
-  onCityAdvance?:(city:{name:string;x:number;y:number;id?:string;zhName?:string})=>Promise<string|void>;
+  onCityAttack?:(city:ResolvedTargetCity)=>Promise<string>;
   ensureCities?:()=>void;
   pickingCity=false;
-  data:any;worker:Worker;loading:Promise<void>;selected='';opponent='';active=false;generic=false;busy=false;cityAdvancing=false;error='';
+  data:any;worker:Worker;loading:Promise<void>;selected='';opponent='';active=false;generic=false;busy=false;cityAttacking=false;error='';
   redSelection:string[]=[];blueSelection:string[]=[];diplomacy?:MapDiplomacy;claimEditor?:ReturnType<typeof arbitrationPanel>;
   countryGPU:CountryFillGPU|null=null;lastState:any=null;
   frameUploads=true;
@@ -76,7 +77,7 @@ export interface RecordHost{
  fractalWidgets:{key:any;widget:ReturnType<typeof controlWidget>}[]=[];
  tabButtons:HTMLButtonElement[]=[];tabPages:HTMLElement[]=[];
  scenarioLoadBtn:HTMLButtonElement;loadingScenario=false;
- cityAdvanceBtn:HTMLButtonElement;
+ cityAttackBtn:HTMLButtonElement;
  onToolsChanged?:()=>void;
  availableTools(){
   if(!this.layerVisible)return [];
@@ -137,13 +138,15 @@ export interface RecordHost{
    spearhead:mkMode('spearhead','纵深闪击'),
    fortify:mkMode('fortify','筑垒防线')
   };
-  this.cityAdvanceBtn=document.createElement('button');
-  this.cityAdvanceBtn.type='button';this.cityAdvanceBtn.className='choice';this.cityAdvanceBtn.textContent='城市施压';
-  this.cityAdvanceBtn.onclick=()=>{
+  this.cityAttackBtn=document.createElement('button');
+  this.cityAttackBtn.type='button';this.cityAttackBtn.className='choice';this.cityAttackBtn.textContent='城市进攻';
+  this.cityAttackBtn.onclick=()=>{
    const enable=!this.pickingCity;
-   this.setToolMode('none');this.pickingCity=enable;if(enable)this.ensureCities?.();this.error='';this.update();this.redraw();
+   this.setToolMode('none');this.pickingCity=enable;
+   if(enable)this.ensureCities?.();
+   this.error='';this.update();this.redraw();
   };
-  this.cityAdvanceBtn.dataset.battleTool='city';modeRow.append(this.cityAdvanceBtn);orders.append(modeRow);
+  this.cityAttackBtn.dataset.battleTool='city';modeRow.append(this.cityAttackBtn);orders.append(modeRow);
   parameters.append(actionButton('frontFocus','定位交战区'));
 
   // Page 2: 播放速度、控制条与 .nomos 场景加载
@@ -242,15 +245,14 @@ export interface RecordHost{
   this.tabButtons.forEach((b,i)=>{b.setAttribute('aria-selected',String(i===index));b.tabIndex=i===index?0:-1;});
   if(editing!==this.claimEditor?.active)this.redraw();
  }
- async pickCity(city?:{name:string;x:number;y:number;id?:string;zhName?:string}){
-  if(!this.pickingCity||this.cityAdvancing)return;
+ async pickCity(city?:ResolvedTargetCity){
+  if(!this.pickingCity||this.cityAttacking||!this.onCityAttack)return;
   if(!city){this.error='请点击地图上的城市标记或名称';this.update();return;}
-  this.pickingCity=false;this.cityAdvancing=true;this.error='';this.update();this.redraw();
+  this.pickingCity=false;this.cityAttacking=true;this.error='';this.update();this.redraw();
   try{
-   const message=await this.onCityAdvance?.(city);
-   if(message)this.recordStatus=message;
+   this.recordStatus=await this.onCityAttack(city);
   }catch(e){this.error=(e as Error).message;}
-  finally{this.cityAdvancing=false;this.update();}
+  finally{this.cityAttacking=false;this.update();this.redraw();}
  }
  async load(){
   return this.loadDataset(this.historicalYear);
@@ -608,16 +610,16 @@ export interface RecordHost{
   if((!s.combat.active||frozen)&&this.toolMode!=='none'){this.toolMode='none';this.onModeReset?.();}
   const ordersDisabled=!s.combat.active||this.busy||this.saving||frozen;
   for(const [mKey,btn] of Object.entries(this.modeButtons) as [CombatToolMode,HTMLButtonElement][]){btn.disabled=ordersDisabled;btn.setAttribute('aria-pressed',String(this.toolMode===mKey));}
-  const cityDisabled=ordersDisabled||this.cityAdvancing;
-  if(cityDisabled)this.pickingCity=false;
-  this.cityAdvanceBtn.disabled=cityDisabled;
-  this.cityAdvanceBtn.setAttribute('aria-pressed',String(this.pickingCity));
-  this.cityAdvanceBtn.textContent=this.cityAdvancing?'处理中…':'城市施压';
+  const cityDisabled=ordersDisabled||this.cityAttacking;
+  if(ordersDisabled)this.pickingCity=false;
+  this.cityAttackBtn.disabled=cityDisabled;
+  this.cityAttackBtn.setAttribute('aria-pressed',String(this.pickingCity));
+  this.cityAttackBtn.textContent=this.cityAttacking?'处理中…':'城市进攻';
   document.getElementById('map')!.classList.toggle('arrow-tool',this.arrowMode||this.pickingCity);
   const pairText=(a?.name||s.combat.participants?.[0]||'红方')+(b||s.combat.participants?.[1]?' VS '+(b?.name||s.combat.participants?.[1]||''):'');
   const info=this.modePreparing?'正在载入国家区域…':this.busy?'正在准备交战…':this.active?(s.combat.title?`${pairText} · ${s.combat.title}`:pairText):this.recording?'战前录制模式（未开战，可到「外交系统」随时开战）':s.combat.loaded&&s.combat.title?s.combat.title:'点「开始录制」从当前视角录起，或右键国家加入联盟后在「外交系统」开战';
   const recSec=Math.floor((this.recordedElapsed+(this.recording&&!this.recordPaused?performance.now()-this.recordedAt:0))/1000);
-  const modeHint=this.pickingCity?'\n点击城市名称或小城圆点施压，放大可见更多小城。Esc 取消。':this.toolMode==='single'
+  const modeHint=this.pickingCity?'\n左键点选目标城市，发起城市进攻。Esc 取消。':this.toolMode==='single'
    ?'\n【战线控制】右键选择红方或蓝方，左键点击一次目标即可画箭头。Esc 退出。'
    :this.toolMode==='front'
      ?'\n【全线推进】点击要推进的一方，自动沿当前战线选点；Esc退出。'

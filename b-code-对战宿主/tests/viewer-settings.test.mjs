@@ -334,10 +334,9 @@ test('GATE: director and MCP always use frontend viewer settings for frontFieldS
   async evaluate(fn,arg){
    const src=String(fn);
    if(src.includes('sharedMap'))return {field:'{}'};
-   if(src.includes('planCityAdvance'))return {
+   if(src.includes('planCityAttack'))return {
     city:{name:'Poznan',zhName:'波兹南',world:[1880000,6870000]},
-    side:'red',actor:'Germany',point:[1650000,6850000],target:[1880000,6870000],
-    pressure:92,duration:300,untilTarget:true,guaranteed:true,sectorMetres:65000,frontDistanceKm:230,maxFrontDistanceKm:350
+    side:'red',actor:'Germany',point:[1650000,6850000],sectorMetres:65000,cityAttackLayout:[60000,24000]
    };
    if(arg?.step){
     director.telemetry={...(director.telemetry||baseTel),time:arg.step.to};

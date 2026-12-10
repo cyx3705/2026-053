@@ -1,7 +1,6 @@
 export {settlementEnd} from '../contracts/settlement.js';
 export {drawSettlementSequence, drawTransitionSequence} from './settlement-sequence.js';
 export {CombatArrows} from './combat-arrows.js';
-export {planCityAdvancePressure} from './battle-orders.js';
 export {buildWarBorderMap} from './settlement-map.js';
 export {MapDiplomacy} from './map-diplomacy.js';
 export {Arbitration, arbitrationPanel, settlementAt} from './arbitration.js';

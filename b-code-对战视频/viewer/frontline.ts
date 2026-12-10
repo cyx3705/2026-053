@@ -200,10 +200,10 @@ export const NomosFrontline=class {
   this.gpu?.uploadField(colors.field,colors.controlPaint,colors.highlightAt,colors.paintRevision,colors.time);
   this.uploadedColors=colors;this.gpuControlKey='';
  }
- private exportSolverRequest<T>(message:{type:'save-round'|'restore-round'}|{type:'capture-export';includeRegions?:boolean}|Omit<Extract<ExportWorkerInput,{type:'restore-export'}>,'reply'>){
+ private solverRequest<T>(message:{type:'read-field'|'save-round'|'restore-round'}|{type:'capture-export';includeRegions?:boolean}|Omit<Extract<ExportWorkerInput,{type:'restore-export'}>,'reply'>){
   const {port1,port2}=new MessageChannel();
   return new Promise<T>((resolve,reject)=>{
-   const timer=setTimeout(()=>{port1.close();reject(Error('Timed out waiting for export checkpoint'));},30000);
+   const timer=setTimeout(()=>{port1.close();reject(Error(`战线求解器请求超时 (${message.type})`));},30000);
    port1.onmessage=({data})=>{
     clearTimeout(timer);port1.close();
     if(data.error)reject(Error(data.error));else resolve(data);
@@ -211,16 +211,21 @@ export const NomosFrontline=class {
    this.worker.postMessage({...message,reply:port2},[port2]);
   });
  }
+ async readSolverField(){
+  if(!this.workerReady)throw Error('战线尚未就绪');
+  const {field}=await this.solverRequest<{field:Float32Array}>({type:'read-field'});
+  return field;
+ }
  async saveDirectorRound(){
   const {scene,time,colors,frontBounds,activeFrontBounds,fieldStrength,temperature,temperatureMin,surgeKm,frozen}=this;
   const scenario=structuredClone(scene.scenario),situations=this.situations.slice(),chronicles=this.chronicles.slice();
   const plans=this.epochPlans.slice(),sent=new Set(this.workerEpochsSent);
   const activePlan=plans[this.activeEpochIndex],activeGrid={model:activePlan.model,scene:activePlan.scene};
   const grids=plans.filter(p=>!p.deferredGrid).map(p=>({model:p.model,drives:p.model.drives.slice(),dynamics:{...p.model.dynamics}}));
-  if(!scene.showcase)await this.exportSolverRequest({type:'save-round'});
+  if(!scene.showcase)await this.solverRequest({type:'save-round'});
   return async()=>{
    if(this.scene!==scene)throw Error('轮次所属场景已更换');
-   if(!scene.showcase)await this.exportSolverRequest({type:'restore-round'});
+   if(!scene.showcase)await this.solverRequest({type:'restore-round'});
    this.time=time;scene.scenario=structuredClone(scenario);
    this.situations=situations.slice();this.chronicles=chronicles.slice();scene.chronicles=this.chronicles;
    this.epochPlans=plans;this.workerEpochsSent=new Set(sent);
@@ -237,7 +242,7 @@ export const NomosFrontline=class {
   };
  }
  async captureExportCheckpoint(includeRegions=false):Promise<FrontlineExportCheckpoint>{
-  const {saved}=await this.exportSolverRequest<{saved:SolverExportCheckpoint}>({type:'capture-export',includeRegions});
+  const {saved}=await this.solverRequest<{saved:SolverExportCheckpoint}>({type:'capture-export',includeRegions});
   return {solver:saved,time:this.time,frontBounds:this.frontBounds,activeFrontBounds:this.activeFrontBounds,colors:this.colors,
    commands:this.scene.scenario.commands,drives:this.modelData.drives,
    surgeKm:this.surgeKm,
@@ -247,7 +252,7 @@ export const NomosFrontline=class {
   const clock=this.clockAt(saved.time),plan=this.epochPlans[saved.solver.epochIndex];
   if(!plan||clock.epochIndex!==plan.epochIndex)throw Error('Export checkpoint timeline changed');
   await this.prepareEpochGrid(plan.epochIndex);
-  await this.exportSolverRequest<{ok:true}>({
+  await this.solverRequest<{ok:true}>({
    type:'restore-export',batchExport:new URLSearchParams(location.search).has('batch'),saved:saved.solver,model:plan.model,
    regionCodes:plan.regionEntries,countryPolygons:plan.countryPolygons,
   });

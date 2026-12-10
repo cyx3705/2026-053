@@ -1,3 +1,4 @@
+import {cityAttackOrder} from '../contracts/director.js';
 import {settlementEnd} from '../contracts/settlement.js';
 import type {BattleCameraKeyframe,BattleDynamicChange,BattleOrderEntry,BattleScript} from '../contracts/battle-script.js';
 import {applyCurrentBattleRules,createEmptyBattleScript,hasBattleOrderFaction,normalizeBattleScript,parseBattleScript,scriptFactions} from '../contracts/battle-script.js';
@@ -9,6 +10,7 @@ import type {NomosFrontline} from './frontline.js';
 import type {CombatArrows} from './combat-arrows.js';
 import type {CombatLayer} from './combat-layer.js';
 import type {createRecordBridge} from './record-bridge.js';
+import type {ResolvedTargetCity} from './battle-orders.js';
 import {buildControlRegionEntries,buildSceneFromBattleScript,expandOrderItems,prepareSceneEpochPlans,resolveScriptHistoricalYears,type TransitionVisualPolys} from './battle-compiler-runtime.js';
 import {sceneDomainBounds} from './record-intro.js';
 
@@ -76,6 +78,7 @@ export function createBattlePlayback(deps:PlaybackContext){
       frontline.setTemperature(ev.dyn.temperature??frontline.temperature,ev.dyn.temperatureMin,ev.dyn.surgeKm);
      }
     }else if(ev.kind==='order'&&ev.order){
+     await deps.bridge().prepareFullCityAttackGrid(ev.order);
      const items=expandOrderItems(ev.order,arrows,frontline);
      if(items.length&&frontline.workerReady){
       await frontline.addArrows(items,{atTime:ev.time,ignoreCap:true});
@@ -173,6 +176,21 @@ export function createBattlePlayback(deps:PlaybackContext){
   if(last)Object.assign(last,patch);
   else liveDynamicChanges.push({id:'dyn-'+(liveDynamicChanges.length+1),time:t,...patch});
  }
+ async function attackCities(target:ResolvedTargetCity){
+  const scene=frontline.scene;
+  if(!scene||!state.combatActive||frontline.frozen)throw Error('请在交战期间选择目标城市');
+  if(frontline.clockAt().activeTransition)throw Error('请在外交转场结束后选择目标城市');
+  const bridge=deps.bridge();
+  const plan=await bridge.planCityAttackAt(target);
+  const time=frontline.time;
+  const order={...cityAttackOrder(plan),id:'ord-'+crypto.randomUUID(),time};
+  if(!await bridge.stageBattleOrders([order],false))throw Error('未能下达城市进攻指令');
+  if(scene!==frontline.scene)throw Error('交战场景已改变');
+  liveScriptPlan?.script.orders.push(order);
+  frontline.writeSituation({time,title:order.caption,point:[target.x,target.y],side:order.side,orderId:order.id});
+  frontline.play();
+  return order.caption;
+ }
  function buildLiveBattleScript(durationOverride?:number):BattleScript|null{
   if(!frontline.scene)return null;
   const p=frontline.scene.participants as [string,string]|undefined;
@@ -200,7 +218,7 @@ export function createBattlePlayback(deps:PlaybackContext){
   if(frontline.chronicles?.length)bs.chronicles=frontline.chronicles.filter(e=>e.time<=dur+1e-6).map(e=>({...e}));
   bs.cameras=liveCameras.filter(k=>k.time<=dur+1e-6).map(k=>({...k,...(k.center?{center:[...k.center] as [number,number]}:{})}));
   bs.orders=(frontline.scene.scenario.commands||[])
-   .filter((c:any)=>!c.cityAttackStage&&(((c.pointPush||c.encirclePush||c.cityPush)&&(Array.isArray(c.point)||Array.isArray(c.target)))||(Array.isArray(c.from)&&Array.isArray(c.to)))&&hasBattleOrderFaction(c)&&c.start<=dur+1e-6&&(!liveScriptPlan||!c.orderId))
+   .filter((c:any)=>!c.cityAttack&&(((c.pointPush||c.encirclePush||c.cityPush)&&(Array.isArray(c.point)||Array.isArray(c.target)))||(Array.isArray(c.from)&&Array.isArray(c.to)))&&hasBattleOrderFaction(c)&&c.start<=dur+1e-6&&(!liveScriptPlan||!c.orderId))
    .map((c:any,i:number)=>(c.pointPush||c.encirclePush||c.cityPush)&&(Array.isArray(c.point)||Array.isArray(c.target))
     ?{id:c.id||`ord-${i+1}`,time:c.start,kind:(c.encirclePush?'encircle':'pressure') as 'encircle'|'pressure',actor:c.actor,side:c.side,point:(Array.isArray(c.point)?[c.point[0],c.point[1]]:[c.target[0],c.target[1]]) as [number,number],...(Array.isArray(c.target)?{target:[c.target[0],c.target[1]] as [number,number]}:{}),pressure:c.pressure,duration:c.duration,sectorMetres:c.sectorMetres,...(c.cityPush?{cityPush:true as const}:{}),caption:c.caption}
     :{
@@ -214,8 +232,8 @@ export function createBattlePlayback(deps:PlaybackContext){
    bs.cameras=liveCameras.length?bs.cameras:structuredClone(source.cameras);
    bs.dynamicsChanges=[...structuredClone(source.dynamicsChanges),...bs.dynamicsChanges.filter(d=>!source.dynamicsChanges.some(original=>Math.abs(d.time-original.time)<.05))];
   }else{
-   const staged=(frontline.scene.scenario.scriptOrders??[]).filter(o=>o.cityWaypoints&&o.time<=dur+1e-6);
-   bs.orders.push(...structuredClone(staged));
+   const cityAttacks=(frontline.scene.scenario.scriptOrders??[]).filter(o=>o.cityAttackLayout&&o.time<=dur+1e-6);
+   bs.orders.push(...structuredClone(cityAttacks));
   }
   if(frontline.scene.transitions?.length)bs.transitions=frontline.scene.transitions.filter(tr=>tr.time<=dur+1e-6).map(tr=>({...tr}));
   if(frontline.scene.settlement)bs.settlement=frontline.scene.settlement;
@@ -270,7 +288,7 @@ export function createBattlePlayback(deps:PlaybackContext){
   }
  }
  return {
-  syncLiveEpochPlans, loadBattleScriptLive, advanceLiveScriptTo, resetLiveDynamics, recordLiveDynamicChange, recordLiveCamera, buildLiveBattleScript, execute,
+  syncLiveEpochPlans, loadBattleScriptLive, advanceLiveScriptTo, resetLiveDynamics, recordLiveDynamicChange, recordLiveCamera, attackCities, buildLiveBattleScript, execute,
   get plan(){return liveScriptPlan;},
   clear(){liveScriptPlan=null;},
   get transitionDetails(){return liveTransitionDetails;},

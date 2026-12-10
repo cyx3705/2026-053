@@ -5,7 +5,7 @@
  * - 'fortify' (筑垒防线): left-drag or right-drag a polyline to lay down continuous multi-segment defense works.
  */
 import {battleSideAt,factionForActor,sampleFrontCells,resolveFrontlineOrigins,planSinglePointPincer,type BattleOrderItem} from './battle-orders.js';
-import type {Camera,MapState} from '../contracts/battle-types.js';
+import {CITY_ATTACK_ARROW_FADE,CITY_ATTACK_ARROW_HOLD,type Camera,type MapState} from '../contracts/battle-types.js';
 import type {NomosFrontline} from './frontline.js';
 
 export type CombatToolMode='single'|'front'|'pincer'|'spearhead'|'fortify';
@@ -106,6 +106,8 @@ export class CombatArrows{
  cancel(){this.stroke=null;this.side=undefined;this.palette?.remove();this.palette=undefined;this.redraw();}
  draw(ctx:CanvasRenderingContext2D,camera:Camera,state:MapState,simTime?:number,showToolArrows=false,showCityAttackArrows=true){
   if(!state.combatActive||!state.combatVisible)return;
+  const scene=this.frontline.scene;
+  const time=simTime??this.frontline.getSimTime();
   const cityAttackArrows=showCityAttackArrows?this.frontline.colors?.cityAttackArrows:undefined;
   if(!state.arrows&&!showToolArrows&&!this.stroke&&!cityAttackArrows?.length)return;
   const globe=state.projection==='globe'?state.globe:undefined;
@@ -113,7 +115,7 @@ export class CombatArrows{
   const project=(p:XY)=>frame?globe!.projectMercator(p.x,p.y,frame):{
    x:(p.x-camera.x)/camera.scale+state.width/2,y:(camera.y-p.y)/camera.scale+state.height/2,visible:true
   };
-  const segment=(from:XY,to:XY,kind:Kind,side:Side,alpha:number)=>{
+  const segment=(from:XY,to:XY,kind:Kind,side:Side,alpha:number,cityWidth?:number)=>{
    const count=frame?18:1;
    const points=Array.from({length:count+1},(_,i)=>project({x:from.x+(to.x-from.x)*i/count,y:from.y+(to.y-from.y)*i/count}));
    if(!points.some(p=>p.visible))return;
@@ -123,20 +125,20 @@ export class CombatArrows{
     if(i&&points[i-1].visible)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);
    }
    const a=points[0],b=points[count],previous=points[count-1];
+   const length=Math.hypot(b.x-a.x,b.y-a.y);
+   const width=cityWidth===undefined?5:Math.min(cityWidth,Math.max(1.4,length*.14));
    if(kind==='attack'&&b.visible&&previous.visible){
-    const angle=Math.atan2(b.y-previous.y,b.x-previous.x),head=Math.min(18,Math.hypot(b.x-a.x,b.y-a.y)*.3);
+    const angle=Math.atan2(b.y-previous.y,b.x-previous.x),head=Math.min(width*3.6,length*.3);
     ctx.moveTo(b.x-head*Math.cos(angle-.5),b.y-head*Math.sin(angle-.5));
     ctx.lineTo(b.x,b.y);ctx.lineTo(b.x-head*Math.cos(angle+.5),b.y-head*Math.sin(angle+.5));
    }
-   ctx.strokeStyle='#142835';ctx.lineWidth=9;ctx.stroke();
-   ctx.strokeStyle=arrowColors[side];ctx.lineWidth=5;ctx.stroke();ctx.restore();
+   ctx.strokeStyle='#142835';ctx.lineWidth=width+(cityWidth===undefined?4:1+width*.7);ctx.stroke();
+   ctx.strokeStyle=arrowColors[side];ctx.lineWidth=width;ctx.stroke();ctx.restore();
   };
-  const scene=this.frontline.scene;
   if((state.arrows||showToolArrows)&&scene){
-   const time=simTime??this.frontline.getSimTime();
    const factions=this.frontline.activeFactions();
    for(const command of scene.scenario.commands){
-    if(command.cityAttackStage)continue;
+    if(command.cityAttack)continue;
     const from=command.from??command.point,to=command.to??command.target;
     if(!from||!to||from.length<2||to.length<2||command.duration<=0)continue;
     const age=time-command.start;
@@ -147,8 +149,9 @@ export class CombatArrows{
     segment({x:from[0],y:from[1]},{x:to[0],y:to[1]},command.kind==='defend'?'defend':'attack',side,alpha);
    }
   }
-  for(const {from,to,side} of cityAttackArrows??[]){
-   segment({x:from[0],y:from[1]},{x:to[0],y:to[1]},'attack',side,.9);
+  for(const {from,to,side,width,completedAt} of cityAttackArrows??[]){
+   const fade=completedAt===undefined?0:Math.max(0,(time-completedAt-CITY_ATTACK_ARROW_HOLD)/CITY_ATTACK_ARROW_FADE);
+   if(fade<1)segment({x:from[0],y:from[1]},{x:to[0],y:to[1]},'attack',side,.9*(1-fade),width);
   }
   if(this.stroke){
    const {pts,mode,side}=this.stroke;

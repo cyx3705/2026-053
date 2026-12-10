@@ -45,7 +45,7 @@ test('maritime coalition builds active sea theater, preserves islands, and isola
  const {buildCombatCoalition}=await moduleFrom('../../b-code-对战视频/viewer/combat-builder.ts');
  const {extractFrontlineAnchors,collectBattleTelemetry}=await moduleFrom('../../b-code-对战视频/viewer/battle-compiler-runtime.ts');
  const {NomosFrontModel}=await moduleFrom('../../b-code-对战视频/viewer/frontline-model.ts');
- const {planCityAdvancePressure}=await moduleFrom('../../b-code-对战视频/viewer/battle-orders.ts');
+ const {planCityAttack}=await moduleFrom('../../b-code-对战视频/viewer/battle-orders.ts');
 
  // Projected coordinates ~720km x 550km at mid-latitude (~38N, Greece-Turkey scale)
  const redMain=rectRing(2340000,4250000,2560000,4750000);
@@ -139,20 +139,21 @@ test('maritime coalition builds active sea theater, preserves islands, and isola
  // Red has main + small island (220kmx500km + 55kmx55km), Blue has 255kmx500km -> Red land share around 46%, unaffected by sea area
  assert.ok(telem.shares.red>40&&telem.shares.red<55,`unexpected land share ${telem.shares.red}%`);
 
- // Frontline anchors & coastal cityAdvance across sea work smoothly.
+ // Frontline anchors and coastal city attacks work across the sea.
  const anchors=extractFrontlineAnchors(front,{x:cx,y:cy,scale:1500},1280,720,8);
  const redAnchors=anchors.filter(a=>a.side==='red'&&a.role==='concave');
  const blueAnchors=anchors.filter(a=>a.side==='blue'&&a.role==='concave');
  assert.ok(redAnchors.length>0&&blueAnchors.length>0,'expected maritime frontline anchors on both sides');
 
- const plan=planCityAdvancePressure(
+ const plan=planCityAttack(
   m,
   i=>m.phi[i],
   {name:'BluePort',zhName:'蓝港',x:2782000,y:4500000},
-  {factions:{red:['RedSeaState'],blue:['BlueSeaState']},pressure:85,duration:18}
+  {red:['RedSeaState'],blue:['BlueSeaState']}
  );
  assert.equal(plan.side,'red');
- assert.ok(plan.items.length===1&&plan.items[0].kind==='pressure');
+ assert.equal(plan.actor,'RedSeaState');
+ assert.deepEqual(plan.city.world,[2782000,4500000]);
 
  // Calm stepping does not auto-crush the uninvaded island, while an amphibious push advances across the strait.
  const solver=new NomosFrontModel(m);

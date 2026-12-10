@@ -41,7 +41,7 @@ const ticks=new Map<number,TickCache>();let dt=0,version=0,lastTime=-Infinity;
 let occupationError='';
 let roundCache:{dt:number;version:number;lastTime:number;ticks:Map<number,TickCache>;occupationError:string}|undefined;
 async function forward(msg:WorkerInput|ExportWorkerInput){
- if(msg.type==='capture-export'||msg.type==='restore-export'||msg.type==='save-round'||msg.type==='restore-round'){
+ if(msg.type==='read-field'||msg.type==='capture-export'||msg.type==='restore-export'||msg.type==='save-round'||msg.type==='restore-round'){
   const {reply,...request}=msg;
   try{
    const response=await fetch(await sessionEndpoint(),{method:'POST',body:packSolverPacket(request)});

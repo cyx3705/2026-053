@@ -12,7 +12,7 @@ import { COMBAT_ADMIN_BORDER_COLORS } from './combat-colors.js';
 import {settlementAt} from './arbitration.js';
 import type { BattleArbitrationMark, BattleCameraKeyframe, BattleOrderEntry, BattleScript, BattleTelemetry } from '../contracts/battle-script.js';
 import { settlementEnd, settlementSubject } from '../contracts/settlement.js';
-import { BATTLE_TERRAIN_LAYERS, hasModelEventText, resolveTimelineClock, scriptFactions } from '../contracts/battle-script.js';
+import { BATTLE_TERRAIN_LAYERS, computeGeographicDistanceMetres, hasModelEventText, resolveTimelineClock, scriptFactions } from '../contracts/battle-script.js';
 import { terminatorSunLon } from '../contracts/terminator.js';
 import {
   battleTelemetryCamera,
@@ -34,7 +34,7 @@ import {
 import { INTRO_DURATION, OUTRO_DURATION, fitBoundsCamera, followCamera, sceneDomainBounds, computeIntroCamera, computeIntroGlobePose, computeOutroCamera, computeIntroVisuals, drawIntroHUD, pointInSceneDomain, type IntroGlobePose } from './record-intro.js';
 import { formatBattleClockDate, frontlineDaysPerSecond } from './hud-clock.js';
 import {createSettledHud,hudGroundScale} from '../../../2026-052-NomosCore/b-code-图引擎/src/map-hud.js';
-import { planCityAdvancePressure, planSinglePointPincer, resolveTargetCity } from './battle-orders.js';
+import { CITY_ATTACK_FULL_FRONT_METRES, planCityAttack, planSinglePointPincer, resolveTargetCity, type ResolvedTargetCity } from './battle-orders.js';
 import { EventCameraTimeline } from './event-camera.js';
 import { declarationOutline } from './declaration-camera.js';
 import { approachBattleSubject, battlefieldTransitionMargin, fitBattleCoverage, keepBattleCoverage, resolveOpeningBounds, situationCameraWeight } from './battle-camera.js';
@@ -825,6 +825,11 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
         if (ev.dyn.temperature !== undefined || ev.dyn.temperatureMin !== undefined || ev.dyn.surgeKm !== undefined) frontline.setTemperature(ev.dyn.temperature ?? frontline.temperature,ev.dyn.temperatureMin,ev.dyn.surgeKm);
         compiledPlan.appliedIdx++;
       } else {
+        for(let i=compiledPlan.appliedIdx;i<compiledPlan.events.length;i++){
+          const next=compiledPlan.events[i];
+          if(next.kind!=='order'||next.time!==ev.time)break;
+          if(!compiledPlan.appliedOrderIds?.has(next.order.id))await prepareFullCityAttackGrid(next.order);
+        }
         const staged:Drive[]=[];
         while(compiledPlan.appliedIdx<compiledPlan.events.length){
           const next=compiledPlan.events[compiledPlan.appliedIdx];
@@ -940,20 +945,22 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
 
   async function maybeExpandActiveGrid(probeBounds?: Bounds | null): Promise<boolean> {
     if (!frontline.active || frontline.scene?.peacetime || frontline.scene?.showcase || !frontline.modelData || !frontline.workerReady || !frontline.worker || !combatLayer.data) return false;
-    const fullBounds = frontline.scene?.political?.overviewBounds as Bounds | undefined;
+    const {scene,modelData,worker}=frontline;
+    const fullBounds = scene?.political?.overviewBounds as Bounds | undefined;
     const probe = unionBounds(frontline.frontBounds, probeBounds);
-    if (!needsCombatGridExpansion(frontline.modelData.bounds, fullBounds, probe)) return false;
-    const nextBounds = computeExpandedCombatGridBounds(frontline.modelData.bounds, fullBounds!, probe);
+    if (!needsCombatGridExpansion(modelData.bounds, fullBounds, probe)) return false;
+    const nextBounds = computeExpandedCombatGridBounds(modelData.bounds, fullBounds!, probe);
     const activePlan = frontline.epochPlans?.[frontline.activeEpochIndex] as EpochPlan | undefined;
     const terr = activePlan?.territories;
     const rebuilt = await rebuildCombatGridForBounds(
       combatLayer.data,
       cities.data?.cities || [],
-      frontline.scene,
-      frontline.modelData,
+      scene,
+      modelData,
       nextBounds,
       { baseBorders: terr?.cumulativeBorders, splitEntities: terr?.splitEntities, annexedCountries: terr?.annexedCountries }
     );
+    if(scene!==frontline.scene||modelData!==frontline.modelData||worker!==frontline.worker)throw Error('交战场景已改变');
     const regionEntries = controlRegionsInGrid(
       combatLayer.data,
       (activePlan?.regionEntries as any) ?? buildControlRegionEntries(combatLayer.data, frontline.activeFactions(), terr?.splitEntities),
@@ -967,9 +974,29 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     return true;
   }
 
-  async function stageDirectorOrders(orders:BattleOrderEntry[]) {
-    const scenario=frontline.scene.scenario;
-    const scriptOrders=scenario.scriptOrders??=[];
+  async function planCityAttackAt(target:ResolvedTargetCity,side?:'red'|'blue') {
+    const scene=frontline.scene;
+    await maybeExpandActiveGrid([target.x,target.y,target.x,target.y]);
+    const readPlan=async()=>{
+      if(!scene||scene!==frontline.scene)throw Error('交战场景已改变');
+      const model=frontline.modelData;
+      const field=await frontline.readSolverField();
+      if(scene!==frontline.scene||model!==frontline.modelData||field.length!==model.domain.length)throw Error('交战场景已改变');
+      return planCityAttack(model,index=>field[index],target,frontline.activeFactions(),side);
+    };
+    const plan=await readPlan();
+    if(computeGeographicDistanceMetres(plan.point,plan.city.world)>=CITY_ATTACK_FULL_FRONT_METRES&&
+      await maybeExpandActiveGrid(scene?.political?.overviewBounds))return readPlan();
+    return plan;
+  }
+
+  async function prepareFullCityAttackGrid(order:BattleOrderEntry) {
+    if(order.cityAttackLayout&&order.point&&order.target&&computeGeographicDistanceMetres(order.point,order.target)>=CITY_ATTACK_FULL_FRONT_METRES){
+      await maybeExpandActiveGrid(frontline.scene?.political?.overviewBounds);
+    }
+  }
+  async function stageBattleOrders(orders:BattleOrderEntry[],ignoreCap=true) {
+    const scene=frontline.scene;
     let ox0=Infinity,oy0=Infinity,ox1=-Infinity,oy1=-Infinity;
     const addPt=(p:readonly number[]|undefined)=>{
       if(p&&p.length>=2&&Number.isFinite(p[0])&&Number.isFinite(p[1])){
@@ -977,17 +1004,20 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       }
     };
     for(const order of orders){
+      await prepareFullCityAttackGrid(order);
       addPt((order as any).point);
       addPt((order as any).target);
-      order.cityWaypoints?.forEach(addPt);
       if(Array.isArray((order as any).points))for(const pt of (order as any).points)addPt(pt);
     }
     if(Number.isFinite(ox0))await maybeExpandActiveGrid([ox0,oy0,ox1,oy1]);
+    if(scene!==frontline.scene)throw Error('交战场景已改变');
+    const scriptOrders=scene.scenario.scriptOrders??=[];
     let resolvedCount=0;
     for(const order of orders){
       const items=expandOrderItems(order,arrows,frontline);
       if(!items.length)continue;
-      const drives=await frontline.addArrows(items,{atTime:order.time,ignoreCap:true});
+      const drives=await frontline.addArrows(items,{atTime:order.time,ignoreCap});
+      if(!drives.length)continue;
       scriptOrders.push({...order});
       resolvedCount+=drives.length;
     }
@@ -1085,7 +1115,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     applyFrame(c);
     deps.clearRenderTimer();
     if(step.dynamics)applyDirectorDynamics(step.dynamics);
-    const resolvedCount=step.orders?.length?await stageDirectorOrders(step.orders):0;
+    const resolvedCount=step.orders?.length?await stageBattleOrders(step.orders):0;
     if(step.situations?.length)frontline.writeSituation(step.situations);
     if(step.chronicles?.length)frontline.writeChronicle(step.chronicles);
     if(step.camera){
@@ -1764,56 +1794,24 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       async issueOrders(orders,c){
         return advanceDirector({to:frontline.time,orders},c);
       },
-      async planCityAdvance(input){
+      async planCityAttack(input){
         if(!exportLoaded||!frontline.modelData)throw Error('Start battle first');
-        await ensureDirectorMinorCities();
-        const allCities=[...telemetryCities(),...(frontline.scene?.cities||[])];
-        const searchBounds=frontline.scene?.political?.overviewBounds??frontline.modelData.bounds;
-        const target=input.pickedWorld
-          ?{name:input.city,x:input.pickedWorld[0],y:input.pickedWorld[1]}
-          :resolveTargetCity(input.city,allCities,searchBounds);
-        if(!target){
-          const sample=allCities
-            .filter(c=>c&&c.x>=frontline.modelData.bounds[0]&&c.x<=frontline.modelData.bounds[2]&&c.y>=frontline.modelData.bounds[1]&&c.y<=frontline.modelData.bounds[3])
-            .slice(0,8)
-            .map(c=>c.zhName||c.name)
-            .filter(Boolean)
-            .join('、');
-          throw Error(`未在当前战区找到城市「${input.city}」${sample?`（参考：${sample}）`:''}`);
-        }
-        await maybeExpandActiveGrid([target.x,target.y,target.x,target.y]);
-        const plan=planCityAdvancePressure(
-          frontline.modelData,
-          index=>frontline.gridPhi(index),
-          target,
-          {
-            factions:frontline.activeFactions(),
-            side:input.side,
-            duration:input.duration,
-            pressure:input.pressure,
-            allowDistant:input.allowDistant,
-            guaranteed:input.guaranteed,
-            untilTarget:input.untilTarget,
-            staged:input.staged,
-            ...(typeof input.maxDistanceKm==='number'&&Number.isFinite(input.maxDistanceKm)&&input.maxDistanceKm>0?{maxDistanceMetres:input.maxDistanceKm*1000}:{}),
-            candidates:allCities
+        let target;
+        if(input.pickedWorld){
+          target={name:input.city,x:input.pickedWorld[0],y:input.pickedWorld[1]};
+        }else{
+          await ensureDirectorMinorCities();
+          const allCities=[...telemetryCities(),...(frontline.scene?.cities||[])];
+          const searchBounds=frontline.scene?.political?.overviewBounds??frontline.modelData.bounds;
+          target=resolveTargetCity(input.city,allCities,searchBounds);
+          if(!target){
+            const [minX,minY,maxX,maxY]=frontline.modelData.bounds;
+            const sample=allCities.filter(c=>c&&c.x>=minX&&c.x<=maxX&&c.y>=minY&&c.y<=maxY)
+              .slice(0,8).map(c=>c.zhName||c.name).filter(Boolean).join('、');
+            throw Error(`未在当前战区找到城市「${input.city}」${sample?`（参考：${sample}）`:''}`);
           }
-        );
-        return{
-          city:plan.city,
-          side:plan.side,
-          actor:plan.actor,
-          point:plan.point,
-          target:plan.target,
-          pressure:plan.pressure,
-          duration:plan.duration,
-          ...(plan.untilTarget?{untilTarget:true}:{}),
-          ...(plan.guaranteed?{guaranteed:true}:{}),
-          sectorMetres:plan.sectorMetres,
-          frontDistanceKm:plan.frontDistanceKm,
-          maxFrontDistanceKm:plan.maxFrontDistanceKm,
-          ...(plan.cityWaypoints?{cityWaypoints:plan.cityWaypoints}:{})
-        };
+        }
+        return planCityAttackAt(target,input.side);
       },
       async planPincer(input:{point:[number,number];side?:'red'|'blue';pressure?:number;duration?:number}){
         if(!exportLoaded||!frontline.modelData)throw Error('Start battle first');
@@ -1881,5 +1879,5 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     },
   };
 
-  return { waitUntil, waitForSimulationAt, composeRecordFrame, renderAPI };
+  return { waitUntil, waitForSimulationAt, composeRecordFrame, planCityAttackAt, prepareFullCityAttackGrid, stageBattleOrders, renderAPI };
 }

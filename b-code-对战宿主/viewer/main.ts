@@ -1,4 +1,5 @@
 import {connectLiveMap} from './live.js';
+import {battleMcpCommands} from '../../b-code-对战视频/contracts/command-bindings.js';
 import {CombatLayer} from '../../b-code-对战视频/viewer/combat-layer.js';
 import { apiFetch } from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js';
 import type { Bounds, Camera, MapState } from '../../b-code-对战视频/contracts/battle-types.js';
@@ -523,7 +524,8 @@ async function drawMapFrame(now:number){
    if(!frontline.remote&&eventCameraScene!==frontline.scene)liveEventCamera.reset();
    eventCameraScene=frontline.scene;
    const shot=liveEventCamera.sample(chronicleEvents,battleTime,now,camera,viewport);
-   eventPose=shot?.pose;markerPlayback=shot?.markerPlayback;moving=!!shot?.moving;animatingMarkers=!!shot?.animatingMarkers;
+   if(!combatLayer.pickingCity){eventPose=shot?.pose;moving=!!shot?.moving;}
+   markerPlayback=shot?.markerPlayback;animatingMarkers=!!shot?.animatingMarkers;
   }else if(eventCameraScene){
    liveEventCamera?.reset();
    eventCameraScene=undefined;
@@ -948,22 +950,11 @@ function prepareFirstCountryFrame(){
 }
 combatLayer.onModeReset=()=>arrows?.cancel();
 if(gpu&&!renderMode&&(state.borders||state.combatVisible))void combatLayer.prewarmCountryGPU(initialCountryGPU);
-combatLayer.ensureCities=()=>void loadMapCities();
-combatLayer.onCityAdvance=async target=>{
- if(shared?.active){
-  const receipt=await shared.edit('city_advance',{city:target.zhName||target.name,pickedWorld:[target.x,target.y]});
-  void shared.edit('play').catch(e=>{combatLayer.error=e.message;combatLayer.update();});
-  return receipt.detail||receipt.description;
- }
- if(!frontline.scene||!frontline.modelData||!state.combatActive)throw Error('请先开启一场交战');
- const allCities=[...(cities.data?.cities||[]),...(cities.minorData||[]),...(frontline.scene?.cities||[])];
-
- const plan=battleCode.planCityAdvancePressure(frontline.modelData,index=>frontline.gridPhi(index),target,{factions:frontline.activeFactions(),candidates:allCities});
- await frontline.addArrows(plan.items);
- frontline.play();
- draw();
- const cityLabel=plan.city.zhName||plan.city.name;
- return `已向「${cityLabel}」施加周围向心压力（距战线 ${plan.frontDistanceKm} km）`;
+combatLayer.ensureCities=()=>{liveEventCamera?.cancel();void loadMapCities();};
+combatLayer.onCityAttack=async city=>{
+ if(!shared?.active)return playback.attackCities(city);
+ const receipt=await shared.edit(battleMcpCommands.orders,{city:city.zhName||city.name,pickedWorld:[city.x,city.y]});
+ return receipt.description;
 };
 const datasetsReady=loadDatasets();
 window.nomos={cities,get gpu(){return gpu;},get borders(){return lineFields;},get lineFields(){return lineFields;},get frontline(){return frontline??idleFrontSettings();},get arrows(){return arrows;},combatLayer,camera,globe,state,world,zoom,reset,render,execute};
@@ -1273,9 +1264,10 @@ function snapshot():ViewerSnapshot{
  return {settings,camera:{...camera},text:{...text,status:$('status').textContent,error:$('error').textContent,frontError:frontline?.error||''},gpu:!!gpu,waterOverlayAvailable:hasWebglLines,historicalRegions:historicalRegionsCatalog,cameraInteracting:mapCameraInteracting(),busy:frontStarting,
   combat:{active:!!state.combatActive,loaded:!!frontline?.scene,showcase:!!frontline?.scene?.showcase&&state.combatVisible,playing:frontline?.remote&&shared?.active?shared.advancing:!!frontline?.playing,time:front.time,duration:frontline?.scene?.scenario.duration??300,title:frontline?.scene?.title,participants:state.combatPair||frontline?.scene?.participants}};
 }
-const cityAtScreen=(px:number,py:number)=>{
- const wPt=world(px,py);
- return cities.historicalYear===historicalMapYear()?cities.cityAt(wPt.x,wPt.y):undefined;
+const cityAtPointer=(clientX:number,clientY:number)=>{
+ if(cities.historicalYear!==historicalMapYear())return;
+ const bounds=canvas.getBoundingClientRect();
+ return cities.cityAt(clientX-bounds.left,clientY-bounds.top);
 };
 canvas.addEventListener('pointerdown',e=>{
  const mode=combatLayer.toolMode;
@@ -1303,7 +1295,7 @@ canvas.addEventListener('pointermove',e=>{
   return;
  }
  if(combatLayer.pickingCity){
-  const r=canvas.getBoundingClientRect(),city=cityAtScreen(e.clientX-r.left,e.clientY-r.top);
+  const city=cityAtPointer(e.clientX,e.clientY);
   canvas.title=city?.name??'';
  }else if(canvas.title)canvas.removeAttribute('title');
 },{capture:true});
@@ -1353,13 +1345,13 @@ const inputController = installInputController({
     text.probeM = p.landscape == null ? '—' : p.landscape.toFixed(6);
     text.probeE = p.economy == null ? '—' : p.economy.toFixed(6);
   },
-  onClick: ({ x, y, button }) => {
+  onClick: ({ x, y, clientX, clientY, button }) => {
     if (button === 0 && state.combatActive && combatLayer.toolMode === 'single') {
       void arrows?.drawTo({ x, y }, state);
     } else if (button === 0 && state.combatActive && (combatLayer.toolMode === 'pincer' || combatLayer.toolMode === 'front')) {
       void arrows?.pickPoint(combatLayer.toolMode, { x, y }, state);
     } else if (button === 0 && combatLayer.pickingCity) {
-      void combatLayer.pickCity(cities.historicalYear === historicalMapYear() ? cities.cityAt(x, y) : undefined);
+      void combatLayer.pickCity(cityAtPointer(clientX,clientY));
     }
   },
   onContextMenu: ({ x, y, clientX, clientY }) => {

@@ -27,7 +27,7 @@ export const battleToolCatalog: Record<keyof typeof battleToolGroups, {tab:strin
   ['pincer','钳形合围','点击目标一方的地图位置，下达合围指令。'],
   ['spearhead','纵深闪击','在地图上拖出突击方向。'],
   ['fortify','筑垒防线','沿己方区域拖出折线，形成多段防线。'],
-  ['city','城市施压','点击要施压的城市名称或城市圆点。'],
+  ['city','城市进攻','开战后点击城市名称或圆点，下达分阶段进攻。'],
  ]},
  field:{tab:'战线控制',tools:[
   ['frontFocus','定位交战区','将镜头移至当前战区。'],

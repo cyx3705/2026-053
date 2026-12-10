@@ -1,4 +1,4 @@
-export type {BattleGuidance,CityAdvancePlan,DirectorAdvance,DirectorController,RenderAPI,SharedMapFrame} from '../../b-code-对战视频/contracts/director.js';
+export type {BattleGuidance,CityAttackPlan,DirectorAdvance,DirectorController,RenderAPI,SharedMapFrame} from '../../b-code-对战视频/contracts/director.js';
 import type {VideoProject} from './video-mode.js';
 export type {VideoProject,VideoRenderAPI} from './video-mode.js';
 export const PROTOCOL_VERSION = 1;

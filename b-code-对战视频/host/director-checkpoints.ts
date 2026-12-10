@@ -76,7 +76,7 @@ function summarizeOrderForHash(o:BattleOrderEntry,batchTimes:Set<number>){
   ...(o.path?{path:o.path.map(roundPt)}:{}),
   ...(isPointOrder?{pressure:o.pressure!==undefined?Math.max(0,Math.min(100,o.pressure)):(o.kind==='encircle'?75:50)}:{}),
   ...(o.kind==='pressure'&&o.cityPush?{cityPush:true}:{}),
-  ...(o.cityWaypoints?{cityWaypoints:o.cityWaypoints.map(roundPt)}:{}),
+  ...(o.cityAttackLayout?{cityAttackLayout:roundPt(o.cityAttackLayout)}:{}),
   ...(o.duration!==undefined?{duration:roundTime(o.duration)}:{}),
   ...(o.sectorMetres!==undefined?{sectorMetres:Math.round(o.sectorMetres)}:{}),
   ...(!isPointOrder&&o.pressureGroundMetresPerSecond!==undefined?{pressureGroundMetresPerSecond:Math.round(o.pressureGroundMetresPerSecond)}:{}),
