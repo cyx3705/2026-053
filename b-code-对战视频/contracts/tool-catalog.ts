@@ -22,7 +22,7 @@ export const battleToolCatalog: Record<keyof typeof battleToolGroups, {tab:strin
   ['bili','存 B 站草稿','导出成功后，将本次视频保存到已登录账号的草稿。'],
  ]},
  orders:{tab:'战线控制',tools:[
-  ['single','战线控制','左键拖动绘制进攻箭头，右键拖动绘制防线。Esc 退出绘制。'],
+  ['single','战线控制','右键选择红方或蓝方，左键点击一次目标即可画箭头。Esc 退出绘制。'],
   ['front','全线推进','点选己方区域，沿当前战线分散选点。'],
   ['pincer','钳形合围','点击目标一方的地图位置，下达合围指令。'],
   ['spearhead','纵深闪击','在地图上拖出突击方向。'],

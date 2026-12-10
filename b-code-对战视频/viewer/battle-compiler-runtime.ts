@@ -26,6 +26,7 @@ import {
  computeGeographicGridCellMetres,
  computeMaxCityAdvanceDistanceMetres,
  computePointPressurePhysics,
+ isUnaffiliatedArrowOrder,
  SITUATION_DISPLAY_SECONDS,
  situationEndTime,
  resolveEventDisplayText,
@@ -599,6 +600,7 @@ export function expandOrderItems(
  arrows:any,
  frontline:any
 ):{from?:XY;to?:XY;point?:XY;target?:XY;pressure?:number;side?:'red'|'blue';pointPush?:boolean;encirclePush?:boolean;cityPush?:boolean;guaranteed?:boolean;untilTarget?:boolean;kind:'attack'|'defend'|'pressure'|'encircle';actor?:string;duration?:number;startOffset?:number;sectorMetres?:number;pressureGroundMetresPerSecond?:number;caption?:string;orderId?:string;orderKind?:string}[]{
+ if(isUnaffiliatedArrowOrder(order))return [];
  const base={
   ...(order.actor?{actor:order.actor}:{}),
   ...(order.side?{side:order.side}:{}),
@@ -759,7 +761,7 @@ export function expandOrderItems(
    }
    origins=rev<fwd?lSrc.reverse():lSrc;
   }else{
-   origins=arrows.resolveFrontlineOrigins(targets);
+   origins=arrows.resolveFrontlineOrigins(targets,order.side);
   }
   return targets.map((q,k)=>origins[k]?{...base,kind:'attack' as const,from:origins[k],to:q}:null).filter(Boolean) as any[];
  }

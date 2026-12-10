@@ -1,16 +1,20 @@
 /* Manual combat controls:
- * - 'single' (战线控制): left-drag attack arrow, right-drag defense line.
+ * - 'single' (战线控制): right-click to pick a faction, left-click to set the attack target.
  * - 'front' and 'pincer' use map clicks and the scenario's point orders.
  * - 'spearhead' (纵深闪击): left-drag thrust corridor to deliver staggered narrow-front high-pressure breakthrough waves.
  * - 'fortify' (筑垒防线): left-drag or right-drag a polyline to lay down continuous multi-segment defense works.
  */
-import {sampleFrontCells,resolveFrontlineOrigins,planSinglePointPincer} from './battle-orders.js';
+import {battleSideAt,factionForActor,sampleFrontCells,resolveFrontlineOrigins,planSinglePointPincer,type BattleOrderItem} from './battle-orders.js';
 import type {Camera,MapState} from '../contracts/battle-types.js';
+import type {NomosFrontline} from './frontline.js';
 
 export type CombatToolMode='single'|'front'|'pincer'|'spearhead'|'fortify';
 type Kind='attack'|'defend';
-type Btn='left'|'right';
+type DragMode='spearhead'|'fortify';
+type Side='red'|'blue';
 type XY={x:number;y:number};
+const arrowColors={red:'#ff6369',blue:'#57acff'};
+const sideLabels={red:'红方',blue:'蓝方'};
 function samplePolyline(pts:XY[],count:number):XY[]{
  if(!pts.length)return [];
  if(pts.length===1||count<=1)return [pts[0]];
@@ -31,10 +35,67 @@ function polyLength(pts:XY[]):number{
  let s=0;for(let i=1;i<pts.length;i++)s+=Math.hypot(pts[i].x-pts[i-1].x,pts[i].y-pts[i-1].y);return s;
 }
 export class CombatArrows{
- stroke:{from:XY;to:XY;button:Btn;mode:CombatToolMode;pts:XY[]}|null=null;
+ stroke:{from:XY;to:XY;mode:DragMode;side:Side;pts:XY[]}|null=null;
+ private side?:Side;
+ private palette?:HTMLElement;
  pending=false;
- constructor(private frontline:any,private redraw:()=>void,private report:(text:string)=>void){}
- start(p:XY,button:Btn,mode:CombatToolMode='single'){if(this.pending)return;this.stroke={from:p,to:p,button,mode,pts:[p]};this.redraw();}
+ constructor(private frontline:InstanceType<typeof NomosFrontline>,private redraw:()=>void,private report:(text:string)=>void){}
+ selectColor(x:number,y:number){
+  if(this.frontline.frozen||!this.frontline.scene)return;
+  const factions=this.frontline.activeFactions();
+  this.palette?.remove();
+  const palette=document.createElement('div');
+  this.palette=palette;
+  palette.className='surface diplomacy-menu battle-arrow-palette';
+  palette.setAttribute('popover','auto');
+  palette.setAttribute('role','group');
+  palette.setAttribute('aria-label','箭头颜色');
+  for(const side of ['red','blue'] as const){
+   const button=document.createElement('button');
+   button.type='button';
+   button.disabled=!factions[side].length;
+   button.setAttribute('aria-pressed',String(this.side===side));
+   const swatch=document.createElement('span');
+   swatch.style.backgroundColor=arrowColors[side];
+   button.append(swatch,sideLabels[side]+'箭头');
+   button.onclick=()=>{
+    this.side=side;
+    palette.hidePopover();
+    this.report('已选'+sideLabels[side]+'箭头，左键点击目标');
+   };
+   palette.append(button);
+  }
+  document.body.append(palette);
+  palette.showPopover();
+  const {width,height}=palette.getBoundingClientRect();
+  palette.style.left=Math.max(4,Math.min(x,innerWidth-width-4))+'px';
+  palette.style.top=Math.max(4,Math.min(y,innerHeight-height-4))+'px';
+ }
+ async drawTo(to:XY,state:MapState){
+  const {scene,modelData:model}=this.frontline;
+  if(this.pending||!state.combatActive||this.frontline.frozen||!scene||!model)return;
+  const side=this.side;
+  if(!side||!this.frontline.activeFactions()[side].length){this.report('请先右键选择红方或蓝方箭头');return;}
+  const phi=(i:number)=>this.frontline.gridPhi(i);
+  if(!battleSideAt(model,phi,to)){this.report('请在当前交战区域内点击目标');return;}
+  const [from]=resolveFrontlineOrigins(model,phi,[to],side);
+  if(!from){this.report('当前没有'+sideLabels[side]+'可用的前沿起点');return;}
+  this.pending=true;
+  try{
+   const drives=await this.frontline.addArrows([{from,to,kind:'attack',side,caption:'手绘推进箭头'}]);
+   if(scene!==this.frontline.scene||!state.combatActive)return;
+   if(!this.frontline.remote&&!drives.length)return;
+   this.report(sideLabels[side]+'进攻箭头已下达');
+   if(!this.frontline.remote)this.frontline.play();
+  }catch(e){this.report((e as Error).message);}finally{this.pending=false;this.redraw();}
+ }
+ start(p:XY,mode:DragMode){
+  if(this.pending||this.stroke||this.frontline.frozen||!this.frontline.scene||!this.frontline.modelData)return;
+  const side=battleSideAt(this.frontline.modelData,i=>this.frontline.gridPhi(i),p);
+  if(!side||!this.frontline.activeFactions()[side].length){this.report('请从交战一方的控制区内开始绘制');return;}
+  this.stroke={from:p,to:p,mode,side,pts:[p]};
+  this.redraw();
+ }
  move(p:XY){
   if(!this.stroke)return;
   this.stroke.to=p;
@@ -42,16 +103,16 @@ export class CombatArrows{
   if(!last||Math.hypot(p.x-last.x,p.y-last.y)>1e-4)this.stroke.pts.push(p);
   this.redraw();
  }
- cancel(){this.stroke=null;this.redraw();}
- draw(ctx:CanvasRenderingContext2D,camera:Camera,state:MapState,simTime?:number){
+ cancel(){this.stroke=null;this.side=undefined;this.palette?.remove();this.palette=undefined;this.redraw();}
+ draw(ctx:CanvasRenderingContext2D,camera:Camera,state:MapState,simTime?:number,showToolArrows=false){
   if(!state.combatActive||!state.combatVisible)return;
-  if(!state.arrows&&!this.stroke)return;
+  if(!state.arrows&&!showToolArrows&&!this.stroke)return;
   const globe=state.projection==='globe'?state.globe:undefined;
   const frame=globe&&(state.globeFrame??globe.frame(state.width,state.height,state.globeLighting,state.sunLon));
   const project=(p:XY)=>frame?globe!.projectMercator(p.x,p.y,frame):{
    x:(p.x-camera.x)/camera.scale+state.width/2,y:(camera.y-p.y)/camera.scale+state.height/2,visible:true
   };
-  const segment=(from:XY,to:XY,kind:Kind,alpha:number)=>{
+  const segment=(from:XY,to:XY,kind:Kind,side:Side,alpha:number)=>{
    const count=frame?18:1;
    const points=Array.from({length:count+1},(_,i)=>project({x:from.x+(to.x-from.x)*i/count,y:from.y+(to.y-from.y)*i/count}));
    if(!points.some(p=>p.visible))return;
@@ -67,43 +128,34 @@ export class CombatArrows{
     ctx.lineTo(b.x,b.y);ctx.lineTo(b.x-head*Math.cos(angle+.5),b.y-head*Math.sin(angle+.5));
    }
    ctx.strokeStyle='#142835';ctx.lineWidth=9;ctx.stroke();
-   ctx.strokeStyle=kind==='defend'?'#8ee8ff':'#ffe288';ctx.lineWidth=5;ctx.stroke();ctx.restore();
+   ctx.strokeStyle=arrowColors[side];ctx.lineWidth=5;ctx.stroke();ctx.restore();
   };
-  if(state.arrows){
+  const scene=this.frontline.scene;
+  if((state.arrows||showToolArrows)&&scene){
    const time=simTime??this.frontline.getSimTime();
-   for(const command of this.frontline.scene?.scenario.commands??[]){
+   const factions=this.frontline.activeFactions();
+   for(const command of scene.scenario.commands){
     const from=command.from??command.point,to=command.to??command.target;
     if(!from||!to||from.length<2||to.length<2||command.duration<=0)continue;
     const age=time-command.start;
     if(age<0||age>=command.duration+3)continue;
+    const side=command.side==='red'||command.side==='blue'?command.side:factionForActor(factions,command.actor);
+    if(!side)continue;
     const alpha=(1-.55*Math.min(1,age/command.duration))*(1-Math.max(0,(age-command.duration)/3));
-    segment({x:from[0],y:from[1]},{x:to[0],y:to[1]},command.kind==='defend'?'defend':'attack',alpha);
+    segment({x:from[0],y:from[1]},{x:to[0],y:to[1]},command.kind==='defend'?'defend':'attack',side,alpha);
    }
   }
   if(this.stroke){
-   const {pts,from,to,button,mode}=this.stroke;
-   const kind=button==='right'||mode==='fortify'?'defend':'attack';
-   if(mode==='single')segment(from,to,kind,.9);
-   else for(let i=1;i<pts.length;i++)segment(pts[i-1],pts[i],i===pts.length-1?kind:'defend',.9);
+   const {pts,mode,side}=this.stroke;
+   for(let i=1;i<pts.length;i++)segment(pts[i-1],pts[i],mode==='spearhead'&&i===pts.length-1?'attack':'defend',side,.9);
   }
  }
- resolveFrontlineOrigins(targets:XY[]):XY[]{
-  return resolveFrontlineOrigins(this.frontline.modelData,(index)=>this.frontline.gridPhi(index),targets);
+ resolveFrontlineOrigins(targets:XY[],side?:Side):XY[]{
+  return resolveFrontlineOrigins(this.frontline.modelData,(index)=>this.frontline.gridPhi(index),targets,side);
  }
  async finish(camera:Camera,state:MapState){
   const stroke=this.stroke;this.stroke=null;if(!stroke)return;
   const scene=this.frontline.scene;
-  if(stroke.mode==='single'){
-   const kind:Kind=stroke.button==='right'?'defend':'attack';
-   this.pending=true;
-   try{
-    const drive=await this.frontline.addArrow(stroke.from,stroke.to,kind);
-    if(this.frontline.remote||scene!==this.frontline.scene||!state.combatActive)return;
-    this.report((kind==='defend'?'防线指令':'进攻指令')+'已下达 · '+Math.round(drive.duration)+'秒局部'+(kind==='defend'?'防守':'推进'));
-    this.frontline.play();
-   }catch(e){this.report(e.message);}finally{this.pending=false;this.redraw();}
-   return;
-  }
   // 'spearhead': 纵深闪击
   if(stroke.mode==='spearhead'){
    const ptsPoly=stroke.pts.length>=2?stroke.pts:[stroke.from,stroke.to];
@@ -111,9 +163,9 @@ export class CombatArrows{
    const len=polyLength(ptsPoly);
    const segCount=Math.max(2,Math.min(5,Math.round(len/45000)+1));
    const pts=samplePolyline(ptsPoly,segCount+1);
-   const items:Array<{from:XY;to:XY;kind:'attack';startOffset:number;duration:number;sectorMetres:number;pressureGroundMetresPerSecond:number;caption:string}>=[];
+   const items:BattleOrderItem[]=[];
    for(let k=0;k<segCount;k++){
-    items.push({from:pts[k],to:pts[k+1],kind:'attack',startOffset:k*1.8,duration:10,sectorMetres:14000,pressureGroundMetresPerSecond:11500,caption:'纵深闪击'});
+    items.push({from:pts[k],to:pts[k+1],kind:'attack',side:stroke.side,startOffset:k*1.8,duration:10,sectorMetres:14000,pressureGroundMetresPerSecond:11500,caption:'纵深闪击'});
    }
    this.pending=true;
    try{
@@ -131,8 +183,8 @@ export class CombatArrows{
    const len=polyLength(ptsPoly);
    const segCount=Math.max(1,Math.min(6,Math.round(len/55000)+1));
    const pts=samplePolyline(ptsPoly,segCount+1);
-   const items:Array<{from:XY;to:XY;kind:'defend';caption:string}>=[];
-   for(let k=0;k<segCount;k++)items.push({from:pts[k],to:pts[k+1],kind:'defend',caption:'筑垒防线'});
+   const items:BattleOrderItem[]=[];
+   for(let k=0;k<segCount;k++)items.push({from:pts[k],to:pts[k+1],kind:'defend',side:stroke.side,caption:'筑垒防线'});
    this.pending=true;
    try{
     const drives=await this.frontline.addArrows(items);
@@ -147,13 +199,11 @@ export class CombatArrows{
   if(this.pending||!state.combatActive||this.frontline.frozen)return;
   const {scene,modelData:model}=this.frontline;
   if(!model||!scene)return;
-  const {bounds:b,width:w,height:h}=model;
-  const gx=Math.round((point.x-b[0])*(w-1)/(b[2]-b[0])),gy=Math.round((b[3]-point.y)*(h-1)/(b[3]-b[1]));
-  if(gx<0||gx>=w||gy<0||gy>=h||!model.domain[gy*w+gx]){
+  const phi=(i:number)=>this.frontline.gridPhi(i);
+  const side=battleSideAt(model,phi,point);
+  if(!side){
    this.report('请点选当前交战区域内的地图位置');return;
   }
-  const phi=(i:number)=>this.frontline.gridPhi(i);
-  const side=phi(gy*w+gx)<0?'red':'blue';
   this.pending=true;
   try{
    if(mode==='pincer'){

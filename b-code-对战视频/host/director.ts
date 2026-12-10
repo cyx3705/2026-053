@@ -35,6 +35,7 @@ import {
  formatSituationStatement,
  hasModelEventText,
  isAutoEventFiller,
+ isUnaffiliatedArrowOrder,
  isSituationActiveAt,
  parseBattleScript,
  resolveEventDisplayText,
@@ -1299,6 +1300,7 @@ function rosterCountryId(country:string){
  async drawOrders(items:Omit<BattleOrderEntry,'id'|'time'>[],offsets:number[]=[]){
   return this.runLocked(async()=>{
    if(!this.script||!this.telemetry||this.script.settlement||this.arbitrationSession)throw Error('当前无法手绘指令');
+   if(items.some(isUnaffiliatedArrowOrder))throw Error('箭头必须指定红方或蓝方');
    const base=this.telemetry.time;
    const orders=items.map((item,i)=>({...item,id:'ord-'+(++this.seq),time:base+(offsets[i]||0)}));
    const page=await this.ensureSession();

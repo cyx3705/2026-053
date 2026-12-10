@@ -618,7 +618,7 @@ export interface RecordHost{
   const info=this.modePreparing?'正在载入国家区域…':this.busy?'正在准备交战…':this.active?(s.combat.title?`${pairText} · ${s.combat.title}`:pairText):this.recording?'战前录制模式（未开战，可到「外交系统」随时开战）':s.combat.loaded&&s.combat.title?s.combat.title:'点「开始录制」从当前视角录起，或右键国家加入联盟后在「外交系统」开战';
   const recSec=Math.floor((this.recordedElapsed+(this.recording&&!this.recordPaused?performance.now()-this.recordedAt:0))/1000);
   const modeHint=this.pickingCity?'\n点击城市名称或小城圆点施压，放大可见更多小城。Esc 取消。':this.toolMode==='single'
-   ?'\n【战线控制】左键拖动进攻箭头，右键拖动防线；Esc退出。'
+   ?'\n【战线控制】右键选择红方或蓝方，左键点击一次目标即可画箭头。Esc 退出。'
    :this.toolMode==='front'
      ?'\n【全线推进】点击要推进的一方，自动沿当前战线选点；Esc退出。'
      :this.toolMode==='pincer'

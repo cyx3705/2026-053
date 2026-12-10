@@ -336,7 +336,9 @@ export class LiveSession {
    if(!['attack','defend'].includes(args.kind))throw Error('请选择手绘指令');
    const from=world(args.from),to=world(args.to);
    description=args.kind==='attack'?'手绘推进箭头':'手绘防线';
-   apply=()=>this.director.drawOrders([{kind:args.kind,from,to}]);
+   const side=args.side==='red'||args.side==='blue'?args.side:undefined;
+   const actor=typeof args.actor==='string'?args.actor:undefined;
+   apply=()=>this.director.drawOrders([{kind:args.kind,from,to,side,actor}]);
   }else if(action==='city_advance'){
    if(typeof args.city!=='string'||!args.city.trim())throw Error('请输入目标城市名，例如：推进到波兹南');
    if(args.pickedWorld!==undefined&&(!Array.isArray(args.pickedWorld)||args.pickedWorld.length!==2||

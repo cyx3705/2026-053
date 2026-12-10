@@ -606,7 +606,7 @@ this.activeFrontBounds=saved.activeFrontBounds??saved.frontBounds;
    model:this.modelData,factions:clock.epochFactions,simTime:clock.simTime,
    remaining:this.openEnded||scene.settlement?Infinity:scene.scenario.duration-refTime,
    getPhi:index=>this.gridPhi(index),probe:(x,y)=>this.probe(x,y),
-   engaged:(x,y)=>this.engaged(x,y),isCurrent:()=>scene===this.scene
+   isCurrent:()=>scene===this.scene
   });
   if(scene!==this.scene)throw Error('交战场景已改变');
   if(!orders.length)return [];
@@ -624,10 +624,6 @@ this.activeFrontBounds=saved.activeFrontBounds??saved.frontBounds;
   this.colorRevision++;this.colorPending=true;
   this.worker.postMessage({type:'drives',drives,time:this.getSimTime(this.time),revision:this.colorRevision,gpuMode:!!this.gpu});
   this.renderLastKey='';this.redraw();
- }
- async addArrow(from:{x:number;y:number},to:{x:number;y:number},kind:'attack'|'defend'='attack'){
-  const [drive]=await this.addArrows([{from,to,kind}]);
-  return drive;
  }
  updateColors(){
   if(this.remote||!this.workerReady||this.colorPending||!this.scene)return;

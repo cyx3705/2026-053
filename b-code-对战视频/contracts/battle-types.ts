@@ -312,6 +312,7 @@ export interface Scenario {
     duration: number;
     caption: string;
     kind?: 'attack' | 'defend' | 'pressure' | 'encircle';
+    actor?: string;
     side?: 'red' | 'blue';
     point?: number[];
     target?: number[];

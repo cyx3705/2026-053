@@ -45,8 +45,21 @@ interface BattleOrderContext {
  remaining:number;
  getPhi:(index:number)=>number;
  probe:(x:number,y:number)=>{owner:string}|Promise<{owner:string}>;
- engaged:(x:number,y:number)=>boolean;
  isCurrent?:()=>boolean;
+}
+
+export function factionForActor(factions:WarFactions,actor:string|undefined){
+ if(actor&&factions.red.includes(actor))return 'red';
+ if(actor&&factions.blue.includes(actor))return 'blue';
+ return undefined;
+}
+
+export function battleSideAt(model:GridModel,getPhi:(index:number)=>number,point:XY){
+ const {bounds:b,width:w,height:h}=model;
+ if(!Number.isFinite(point.x)||!Number.isFinite(point.y)||point.x<b[0]||point.x>b[2]||point.y<b[1]||point.y>b[3])return undefined;
+ const gx=Math.round((point.x-b[0])*(w-1)/(b[2]-b[0])),gy=Math.round((b[3]-point.y)*(h-1)/(b[3]-b[1]));
+ const i=gy*w+gx;
+ return model.domain[i]?(getPhi(i)<0?'red':'blue'):undefined;
 }
 
 export function estimateOutwardHeading(m:GridModel,getPhi:(index:number)=>number,x:number,y:number,isRed:boolean){
@@ -131,7 +144,7 @@ function detectEnclosedPocketPerimeter(
 }
 
 export async function resolveBattleOrders(items:BattleOrderItem[],{
- model,factions,simTime,remaining,getPhi,probe,engaged,isCurrent=()=>true
+ model,factions,simTime,remaining,getPhi,probe,isCurrent=()=>true
 }:BattleOrderContext){
  const {bounds:b,metric}=model;
  const dx=(b[2]-b[0])/(model.width-1),dy=(b[3]-b[1])/(model.height-1);
@@ -140,8 +153,7 @@ export async function resolveBattleOrders(items:BattleOrderItem[],{
  const minLen=solverCellMetres;
  const defaultDur=Math.min(18,remaining);
  if(defaultDur<0.5)throw Error('交战时间已结束');
- const redSet=new Set(factions.red);
- const analysis=model.domain?analyzeFrontlineComponents({width:model.width,height:model.height,bounds:b,domain:model.domain,phiAt:getPhi}):undefined;
+ let analysis:FrontlineComponentAnalysis|undefined;
  const resolved: {drive:Drive; command:Scenario['commands'][number]}[]=[];
  let noPush=0;
  for(const item of items){
@@ -149,6 +161,11 @@ export async function resolveBattleOrders(items:BattleOrderItem[],{
   const isCity=Boolean(item.cityPush||(item.kind==='pressure'&&item.target&&!isEnc));
   const isGuaranteed=Boolean(item.guaranteed||(isCity&&item.untilTarget));
   const isPoint=Boolean(item.point||item.kind==='pressure'||item.pointPush||isEnc||isCity);
+  const actorKey=item.actor?.trim().toLowerCase();
+  let owner=actorKey?[...factions.red,...factions.blue].find(actor=>actor.toLowerCase()===actorKey):undefined;
+  const actorSide=factionForActor(factions,owner);
+  if(item.actor&&(!actorSide||item.side&&item.side!==actorSide))throw Error('指令所属国家必须在指定的交战阵营中');
+  let resolvedSide=actorSide??item.side;
   const dur=item.duration!==undefined?Math.min(item.duration,remaining):Math.min(item.untilTarget?300:18,remaining);
   if(dur<0.4)continue;
   const itemStart=Math.max(0,Math.floor((simTime+(item.startOffset||0))/model.dt)*model.dt);
@@ -160,28 +177,16 @@ export async function resolveBattleOrders(items:BattleOrderItem[],{
    if(origin.x<b[0]||origin.x>b[2]||origin.y<b[1]||origin.y>b[3])throw Error('请在当前交战区范围内选择施压点');
    const tgt=item.target??item.to??(isCity?origin:undefined);
    if(isCity&&tgt&&(tgt.x<b[0]||tgt.x>b[2]||tgt.y<b[1]||tgt.y>b[3]))throw Error('请在当前交战区范围内选择目标城市');
-   let owner=item.actor;
-   let resolvedSide=item.side;
-   if(!owner){
-    if(resolvedSide==='red')owner=factions.red[0];
-    else if(resolvedSide==='blue')owner=factions.blue[0];
-    else{
-     const pr=await probe(origin.x,origin.y);
-     if(!isCurrent())throw Error('交战场景已改变');
-     if(factions.red.includes(pr.owner)){owner=pr.owner;resolvedSide='red';}
-     else if(factions.blue.includes(pr.owner)){owner=pr.owner;resolvedSide='blue';}
-     else{
-      const gx=Math.max(0,Math.min(model.width-1,Math.round((origin.x-b[0])/dx)));
-      const gy=Math.max(0,Math.min(model.height-1,Math.round((b[3]-origin.y)/dy)));
-      const idx=gy*model.width+gx;
-      const pv=getPhi(idx);
-      resolvedSide=pv<0?'red':'blue';
-      owner=resolvedSide==='red'?factions.red[0]:factions.blue[0];
-     }
-    }
-   }else if(!resolvedSide){
-    resolvedSide=redSet.has(owner)?'red':'blue';
+   if(!resolvedSide){
+    const pr=await probe(origin.x,origin.y);
+    if(!isCurrent())throw Error('交战场景已改变');
+    const probedSide=factionForActor(factions,pr.owner);
+    if(probedSide)owner=pr.owner;
+    resolvedSide=probedSide??battleSideAt(model,getPhi,origin);
    }
+   owner??=resolvedSide&&factions[resolvedSide]?.[0];
+   if(!owner||!resolvedSide)throw Error('该施压点没有所属阵营，请指定红方或蓝方');
+   if(model.domain)analysis??=analyzeFrontlineComponents({width:model.width,height:model.height,bounds:b,domain:model.domain,phiAt:getPhi});
    const local=analysis?findNearestFrontlineComponent(analysis,model.width,model.height,b,origin.x,origin.y,resolvedSide,getPhi):null;
    const localSpanKm=local?.comp.spanKm??0;
    const mods=computeFrontlineOrderModifiers(localSpanKm);
@@ -240,25 +245,17 @@ export async function resolveBattleOrders(items:BattleOrderItem[],{
    continue;
   }
   const kind:'attack'|'defend'=item.kind==='defend'?'defend':'attack';
+  owner??=resolvedSide&&factions[resolvedSide]?.[0];
+  if(!owner||!resolvedSide)throw Error('箭头必须指定红方或蓝方');
   const {from,to}=item;
   if(!from||!to)continue;
-  if([from,to].some(p=>p.x<b[0]||p.x>b[2]||p.y<b[1]||p.y>b[3]))throw Error('请在当前交战区范围内画箭头');
-  if(kind==='attack'&&!item.actor&&!engaged(from.x,from.y))continue;
-  let owner=item.actor;
-  if(!owner){
-   const samples=kind==='defend'?await Promise.all(Array.from({length:9},(_,i)=>probe(from.x+(to.x-from.x)*i/8,from.y+(to.y-from.y)*i/8))):[await probe(from.x,from.y)];
-   if(!isCurrent())throw Error('交战场景已改变');
-   const cRed=samples.filter(s=>factions.red.includes(s.owner)).length;
-   const cBlue=samples.filter(s=>factions.blue.includes(s.owner)).length;
-   if(!Math.max(cRed,cBlue)||cRed===cBlue)continue;
-   owner=cRed>cBlue?factions.red[0]:factions.blue[0];
-  }
+  if([from,to].some(p=>!Number.isFinite(p.x)||!Number.isFinite(p.y)||p.x<b[0]||p.x>b[2]||p.y<b[1]||p.y>b[3]))throw Error('请在当前交战区范围内画箭头');
   const length=Math.hypot(to.x-from.x,to.y-from.y)/metric;
   if(length<minLen)continue;
   const sector=item.sectorMetres!==undefined?item.sectorMetres:Math.max(model.dynamics.correlationGroundMetres*.8,Math.min(50000,length*.22));
   const pressure=item.pressureGroundMetresPerSecond!==undefined?item.pressureGroundMetresPerSecond:Math.min(26000,Math.max(5000,length/5));
   const drive={kind,actor:owner,x:from.x,y:from.y,headingDegrees:Math.atan2(to.y-from.y,to.x-from.x)*180/Math.PI,start:itemStart,duration:dur,rampSeconds:1,lengthMetres:length,sectorMetres:sector,pressureGroundMetresPerSecond:pressure};
-  resolved.push({drive,command:{...drive,id:(kind==='defend'?'defense-':'arrow-'),caption:item.caption||'',from:[from.x,from.y],to:[to.x,to.y],...(item.orderId?{orderId:item.orderId}:{}),...(item.orderKind?{orderKind:item.orderKind}:{})}});
+  resolved.push({drive,command:{...drive,id:(kind==='defend'?'defense-':'arrow-'),caption:item.caption||'',side:resolvedSide,from:[from.x,from.y],to:[to.x,to.y],...(item.orderId?{orderId:item.orderId}:{}),...(item.orderKind?{orderKind:item.orderKind}:{})}});
  }
  if(!resolved.length&&(!noPush||noPush!==items.length))throw Error('施压点须在交战区有效范围内');
  return resolved;
@@ -307,7 +304,7 @@ export function sampleFrontCells(model:GridModel,phi:(i:number)=>number,side:'re
  return points;
 }
 
-export function resolveFrontlineOrigins(m:GridModel|undefined,getPhi:(index:number)=>number,targets:XY[]):XY[]{
+export function resolveFrontlineOrigins(m:GridModel|undefined,getPhi:(index:number)=>number,targets:XY[],side?:'red'|'blue'):XY[]{
  if(!m?.domain||!targets.length)return [];
  const w=m.width,h=m.height,b=m.bounds,dx=(b[2]-b[0])/(w-1),dy=(b[3]-b[1])/(h-1);
  // Determine which side lies inside the dragged target zone (targetSign = +1 if phi>0 owns targets, -1 if phi<0 owns targets).
@@ -318,31 +315,34 @@ export function resolveFrontlineOrigins(m:GridModel|undefined,getPhi:(index:numb
   const idx=gy*w+gx;
   if(m.domain[idx])sumSign+=getPhi(idx)>=0?1:-1;
  }
- const targetSign=sumSign>=0?1:-1;
- // Gather active frontline cells on the attacker's side (phi * targetSign < 0) bordering enemy cells.
+ const red=side?side==='red':sumSign>=0;
+ const targetSign=red?1:-1;
+ // Gather active frontline cells on the attacker's side bordering enemy cells.
  const frontPts:XY[]=[];
  for(let gy=0;gy<h;gy++){
   for(let gx=0;gx<w;gx++){
    const idx=gy*w+gx;
-   if(!m.domain[idx]||getPhi(idx)*targetSign>=0)continue;
-   let touchesEnemy=false,bestIx=gx,bestIy=gy,bestVal=getPhi(idx)*targetSign;
+   const phi=getPhi(idx);
+   if(!m.domain[idx]||(phi<0)!==red)continue;
+   let touchesEnemy=false,bestIx=gx,bestIy=gy,bestVal=phi*targetSign;
    for(const [ox,oy] of [[1,0],[-1,0],[0,1],[0,-1]]){
     const nx=gx+ox,ny=gy+oy;
     if(nx<0||nx>=w||ny<0||ny>=h)continue;
     const ni=ny*w+nx;if(!m.domain[ni])continue;
-    const nv=getPhi(ni)*targetSign;
-    if(nv>=0)touchesEnemy=true;
+    const neighborPhi=getPhi(ni),nv=neighborPhi*targetSign;
+    if((neighborPhi<0)!==red)touchesEnemy=true;
     else if(nv<bestVal){bestVal=nv;bestIx=nx;bestIy=ny;}
    }
    if(touchesEnemy)frontPts.push({x:b[0]+bestIx*dx,y:b[3]-bestIy*dy});
   }
  }
  if(!frontPts.length)return [];
+ const minLengthSquared=side?Math.min(dx,dy)**2:0;
  return targets.map(q=>{
   let best=frontPts[0],bestD2=Infinity;
   for(const fp of frontPts){
    const d2=(fp.x-q.x)*(fp.x-q.x)+(fp.y-q.y)*(fp.y-q.y);
-   if(d2<bestD2){bestD2=d2;best=fp;}
+   if(d2>=minLengthSquared&&d2<bestD2){bestD2=d2;best=fp;}
   }
   return best;
  });

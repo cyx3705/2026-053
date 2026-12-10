@@ -1,6 +1,6 @@
 import {settlementEnd} from '../contracts/settlement.js';
 import type {BattleCameraKeyframe,BattleDynamicChange,BattleOrderEntry,BattleScript} from '../contracts/battle-script.js';
-import {applyCurrentBattleRules,createEmptyBattleScript, normalizeBattleScript, parseBattleScript, scriptFactions} from '../contracts/battle-script.js';
+import {applyCurrentBattleRules,createEmptyBattleScript,hasBattleOrderFaction,normalizeBattleScript,parseBattleScript,scriptFactions} from '../contracts/battle-script.js';
 import type {PanelCommand} from '../../b-code-对战宿主/contracts/panel.js';
 import type {ViewSettings} from '../../b-code-对战宿主/contracts/index.js';
 import type {MapState} from '../contracts/battle-types.js';
@@ -201,12 +201,12 @@ export function createBattlePlayback(deps:PlaybackContext){
   if(frontline.chronicles?.length)bs.chronicles=frontline.chronicles.filter(e=>e.time<=dur+1e-6).map(e=>({...e}));
   bs.cameras=liveCameras.filter(k=>k.time<=dur+1e-6).map(k=>({...k,...(k.center?{center:[...k.center] as [number,number]}:{})}));
   bs.orders=(frontline.scene.scenario.commands||[])
-   .filter((c:any)=>(((c.pointPush||c.encirclePush||c.cityPush)&&(Array.isArray(c.point)||Array.isArray(c.target)))||(Array.isArray(c.from)&&Array.isArray(c.to)))&&c.start<=dur+1e-6&&(!liveScriptPlan||!c.orderId))
+   .filter((c:any)=>(((c.pointPush||c.encirclePush||c.cityPush)&&(Array.isArray(c.point)||Array.isArray(c.target)))||(Array.isArray(c.from)&&Array.isArray(c.to)))&&hasBattleOrderFaction(c)&&c.start<=dur+1e-6&&(!liveScriptPlan||!c.orderId))
    .map((c:any,i:number)=>(c.pointPush||c.encirclePush||c.cityPush)&&(Array.isArray(c.point)||Array.isArray(c.target))
     ?{id:c.id||`ord-${i+1}`,time:c.start,kind:(c.encirclePush?'encircle':'pressure') as 'encircle'|'pressure',actor:c.actor,side:c.side,point:(Array.isArray(c.point)?[c.point[0],c.point[1]]:[c.target[0],c.target[1]]) as [number,number],...(Array.isArray(c.target)?{target:[c.target[0],c.target[1]] as [number,number]}:{}),pressure:c.pressure,duration:c.duration,sectorMetres:c.sectorMetres,...(c.cityPush?{cityPush:true as const}:{}),caption:c.caption}
     :{
      id:c.id||`ord-${i+1}`,time:c.start,kind:(c.kind==='defend'?'defend':'attack') as 'attack'|'defend',
-     actor:c.actor,from:[c.from[0],c.from[1]] as [number,number],to:[c.to[0],c.to[1]] as [number,number],
+     actor:c.actor,side:c.side,from:[c.from[0],c.from[1]] as [number,number],to:[c.to[0],c.to[1]] as [number,number],
      duration:c.duration,sectorMetres:c.sectorMetres,pressureGroundMetresPerSecond:c.pressureGroundMetresPerSecond,caption:c.caption
     });
   if(liveScriptPlan){
@@ -256,7 +256,7 @@ export function createBattlePlayback(deps:PlaybackContext){
     const participants=Array.isArray(raw.participants)&&raw.participants.length>=2?raw.participants as [string,string]:undefined;
     const converted=createEmptyBattleScript({...(participants?{pair:participants}:{scenario:'showcase'}),title:String(raw.title||'已编译场景'),seed:Number(raw.scenario?.seed??47),duration:Number(raw.scenario?.duration??180),fps:Number(raw.scenario?.fps??30),resolution:Array.isArray(raw.scenario?.resolution)&&raw.scenario.resolution.length===2?raw.scenario.resolution:[2560,1440],includeIntro:true});
     converted.situations=Array.isArray(raw.scenario?.situations)?raw.scenario.situations:[];
-    converted.orders=raw.scenario.commands.filter((c:any)=>Array.isArray(c.from)&&Array.isArray(c.to)).map((c:any,i:number)=>({id:c.id||`ord-${i+1}`,time:Number(c.start||0),kind:c.kind==='defend'?'defend':'attack',actor:c.actor,from:c.from,to:c.to,duration:c.duration,sectorMetres:c.sectorMetres,pressureGroundMetresPerSecond:c.pressureGroundMetresPerSecond,caption:c.caption}));
+    converted.orders=raw.scenario.commands.filter((c:any)=>Array.isArray(c.from)&&Array.isArray(c.to)&&hasBattleOrderFaction(c)).map((c:any,i:number)=>({id:c.id||`ord-${i+1}`,time:Number(c.start||0),kind:c.kind==='defend'?'defend':'attack',actor:c.actor,side:c.side,from:c.from,to:c.to,duration:c.duration,sectorMetres:c.sectorMetres,pressureGroundMetresPerSecond:c.pressureGroundMetresPerSecond,caption:c.caption}));
     script=converted;
    }else{
     throw Error('请载入有效的 .nomos 剧本或 JSON 场景文件');

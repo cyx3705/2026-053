@@ -59,6 +59,24 @@ test('timeline tracks, actual video frames, coverage gaps, and ending survive DS
  assert.equal(validateBattleScript(source.replace('intro=0','intro=true')).frames,534);
 });
 
+test('legacy arrows without a faction are discarded and faction colors survive script round trips',()=>{
+ const source=`battle Austria vs Hungary
+@1 attack from=[1,2] to=[3,4]
+@2 attack side=red from=[1,2] to=[3,4]
+@3 fortify side=blue path=[[3,4],[5,6]]
+@4 defend actor=Hungary from=[3,4] to=[5,6]
+@5 pressure point=[1,2] pressure=30`;
+ const parse=value=>parseBattleScript(value,{strict:true});
+ const affiliations=script=>script.orders.map(({kind,side,actor})=>[kind,side,actor]);
+ const script=parse(source);
+ assert.deepEqual(affiliations(script),[
+  ['attack','red',undefined],['fortify','blue',undefined],['defend',undefined,'Hungary'],['pressure',undefined,undefined]
+ ]);
+ assert.deepEqual(affiliations(parse(formatBattleScript(script))),affiliations(script));
+ const legacy={...script,orders:[{...script.orders[0],side:undefined},...script.orders]};
+ assert.deepEqual(affiliations(parse(JSON.stringify(legacy))),affiliations(script));
+});
+
 test('a confirmed settlement sets actual duration and ends the live coverage requirement',()=>{
  const source=`battle Austria vs Hungary duration=120 intro=false
 @0 situation text="开局到签约" duration=4

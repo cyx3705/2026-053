@@ -710,7 +710,7 @@ async function drawMapFrame(now:number){
   },
   annotations(){
    if(peace&&frontline?.scene?.preview&&!renderMode)combatLayer.claimEditor?.draw(ctx,frameCamera,frameState);
-   if(!peace&&!renderMode)arrows?.draw(ctx,frameCamera,frameState,clock?.simTime);
+   if(!peace&&!renderMode)arrows?.draw(ctx,frameCamera,frameState,clock?.simTime,combatLayer.toolMode==='single');
    if(!renderMode&&showCities){
     cities.drawMinorPicks(ctx,frameCamera,frameState,combatLayer.pickingCity);
    }
@@ -1351,15 +1351,22 @@ const cityAtScreen=(px:number,py:number)=>{
 };
 canvas.addEventListener('pointerdown',e=>{
  const mode=combatLayer.toolMode;
- if(mode!=='none'&&mode!=='pincer'&&mode!=='front'&&combatLayer.arrowMode&&state.combatActive&&!(isGlobeActive()&&e.altKey)){
+ if(!state.combatActive||e.altKey)return;
+ if(mode==='single'&&e.button===2){e.stopImmediatePropagation();return;}
+ if((mode==='spearhead'&&e.button===0)||(mode==='fortify'&&(e.button===0||e.button===2))){
   const r=canvas.getBoundingClientRect(),p=world(e.clientX-r.left,e.clientY-r.top);
   if(p.hit!==false){
-   arrows?.start(p,e.button===2?'right':'left',mode);
+   arrows?.start(p,mode);
    e.stopImmediatePropagation();
    canvas.setPointerCapture(e.pointerId);
   }
  }
 },{capture:true});
+canvas.addEventListener('contextmenu',e=>{
+ if(combatLayer.toolMode!=='single'||!state.combatActive||e.altKey)return;
+ e.preventDefault();
+ arrows?.selectColor(e.clientX,e.clientY);
+});
 canvas.addEventListener('pointermove',e=>{
  if(arrows?.stroke){
   const r=canvas.getBoundingClientRect(),p=world(e.clientX-r.left,e.clientY-r.top);
@@ -1378,6 +1385,7 @@ canvas.addEventListener('pointerup',e=>{
   void arrows.finish(camera,state);
  }
 },{capture:true});
+canvas.addEventListener('pointercancel',()=>{if(arrows?.stroke)arrows.cancel();});
 window.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&combatLayer.pickingCity){combatLayer.pickingCity=false;combatLayer.update();draw();}
  if(e.key==='Escape'&&combatLayer.arrowMode){combatLayer.arrowMode=false;arrows?.cancel();combatLayer.update();}
@@ -1419,7 +1427,9 @@ const inputController = installInputController({
     phaseProbe = null;
   },
   onClick: ({ x, y, button }) => {
-    if (button === 0 && state.combatActive && (combatLayer.toolMode === 'pincer' || combatLayer.toolMode === 'front')) {
+    if (button === 0 && state.combatActive && combatLayer.toolMode === 'single') {
+      void arrows?.drawTo({ x, y }, state);
+    } else if (button === 0 && state.combatActive && (combatLayer.toolMode === 'pincer' || combatLayer.toolMode === 'front')) {
       void arrows?.pickPoint(combatLayer.toolMode, { x, y }, state);
     } else if (button === 0 && combatLayer.pickingCity) {
       void combatLayer.pickCity(cities.historicalYear === historicalMapYear() ? cities.cityAt(x, y) : undefined);

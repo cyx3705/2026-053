@@ -196,6 +196,11 @@
 .combat-page .choice-row[hidden],.diplomacy-menu[hidden],.arbitration[hidden]{display:none!important}
 .diplomacy-menu strong{padding:4px 8px;font-size:13px}
 .diplomacy-menu button{text-align:left}
+.battle-arrow-palette{inset:auto;margin:0}
+.battle-arrow-palette:not(:popover-open){display:none}
+.battle-arrow-palette button{display:flex;align-items:center;gap:8px}
+.battle-arrow-palette button[aria-pressed="true"]{border-color:currentColor}
+.battle-arrow-palette button span{width:10px;height:10px;border-radius:50%}
 .arbitration>div>p,.arbitration>div>div{flex-basis:100%}
 .arbitration>p:not(:empty){margin-top:6px;overflow-wrap:anywhere}
 .arbitration>div>p{font-variant-numeric:tabular-nums}

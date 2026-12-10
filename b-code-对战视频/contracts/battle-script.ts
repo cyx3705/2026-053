@@ -339,6 +339,14 @@ export interface BattleOrderEntry {
  caption?:string;
 }
 
+export function hasBattleOrderFaction(order:{actor?:string;side?:string}){
+ return order.side==='red'||order.side==='blue'||typeof order.actor==='string'&&Boolean(order.actor.trim());
+}
+
+export function isUnaffiliatedArrowOrder(order:Pick<BattleOrderEntry,'kind'|'actor'|'side'>){
+ return order.kind!=='pressure'&&order.kind!=='encircle'&&!hasBattleOrderFaction(order);
+}
+
 export interface BattleDynamicChange {
  id:string;
  time:number;
@@ -1017,7 +1025,7 @@ type ScriptFieldRules=Record<string,(value:unknown)=>boolean>;
 // Legacy `tug` / `tugDensity` fields remain accepted and ignored for backwards compatibility with existing scripts.
 const dynamicsFields={field:inRange(0,2.5),temp:inRange(0,5),tempMin:inRange(0,5),surgeKm:inRange(0,101),tug:inRange(0,3)};
 const commonOrderFields={actor:isText,duration:positive,sector:positive,caption:isText};
-const vectorOrderFields={...commonOrderFields,pressure:nonnegative};
+const vectorOrderFields={...commonOrderFields,side:oneOf('red','blue'),pressure:nonnegative};
 const pointOrderFields={...commonOrderFields,side:oneOf('red','blue'),point:isPoint,pressure:inRange(0,100)};
 function isPressureBatch(value:unknown){
  return Array.isArray(value)&&value.length>0&&value.every(row=>Array.isArray(row)&&row.length===6&&
@@ -1099,7 +1107,7 @@ export function sortBattleScript(script:BattleScript):BattleScript{
  if(script.settlement)minEnd=Math.max(minEnd,settlementEnd(script.settlement));
  if(script.settlement)script.meta.duration=Math.max(minEnd,settlementEnd(script.settlement));
  else if(minEnd>script.meta.duration)script.meta.duration=minEnd;
- script.orders.sort((a,b)=>a.time-b.time);
+ script.orders=script.orders.filter(order=>!isUnaffiliatedArrowOrder(order)).sort((a,b)=>a.time-b.time);
  script.dynamicsChanges.sort((a,b)=>a.time-b.time);
  script.situations.sort((a,b)=>a.time!==b.time?a.time-b.time:a.id.localeCompare(b.id));
  if(script.chronicles?.length)script.chronicles.sort((a,b)=>a.time!==b.time?a.time-b.time:a.id.localeCompare(b.id));
@@ -1340,6 +1348,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
   const op=tokens[1];
   const isShorthandSilence=op==='music'&&tokens[2]==='silence';
   const kv=parseKVs(tokens.slice(isShorthandSilence?3:2),op,strictLine);
+  const affiliation={...(kv.actor?{actor:String(kv.actor)}:{}),...(kv.side==='red'||kv.side==='blue'?{side:kv.side as 'red'|'blue'}:{})};
   const s=ensure();
   seq++;
   if(op==='param'){
@@ -1405,7 +1414,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
    if(!Array.isArray(kv.from)||!Array.isArray(kv.to))throw Error(`Line ${lineNo+1}: ${op} requires from and to`);
    s.orders.push({
     id:`ord-${seq}`,time,kind:op,
-    ...(kv.actor?{actor:String(kv.actor)}:{}),
+    ...affiliation,
     from:kv.from as Point,to:kv.to as Point,
     ...(Number.isFinite(kv.duration)?{duration:Number(kv.duration)}:{}),
     ...(Number.isFinite(kv.sector)?{sectorMetres:Number(kv.sector)}:{}),
@@ -1416,7 +1425,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
    if(strictLine!==undefined&&!kv.vectors&&!(kv.origins&&kv.target))scriptLineError(strictLine,'multi_attack requires vectors or origins+target');
    s.orders.push({
     id:`ord-${seq}`,time,kind:'multi_attack',
-    ...(kv.actor?{actor:String(kv.actor)}:{}),
+    ...affiliation,
     ...(Array.isArray(kv.origins)?{origins:kv.origins as Point[]}:{}),
     ...(Array.isArray(kv.target)?{target:kv.target as Point}:{}),
     ...(Array.isArray(kv.vectors)?{vectors:(kv.vectors as [Point,Point][]).map(pair=>({from:pair[0],to:pair[1]}))}:{}),
@@ -1429,7 +1438,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
    if(!Array.isArray(kv.target))throw Error(`Line ${lineNo+1}: front_advance requires target polyline`);
    s.orders.push({
     id:`ord-${seq}`,time,kind:'front_advance',
-    ...(kv.actor?{actor:String(kv.actor)}:{}),
+    ...affiliation,
     targetPolyline:kv.target as Point[],
     ...(Array.isArray(kv.launch)?{launchPolyline:kv.launch as Point[]}:{}),
     ...(Number.isFinite(kv.duration)?{duration:Number(kv.duration)}:{}),
@@ -1469,7 +1478,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
    if(strictLine!==undefined&&!kv.vectors&&!(kv.origins&&kv.target)&&!(kv.from&&kv.to))scriptLineError(strictLine,'pincer requires vectors, origins+target or from+to');
    s.orders.push({
     id:`ord-${seq}`,time,kind:'pincer',
-    ...(kv.actor?{actor:String(kv.actor)}:{}),
+    ...affiliation,
     ...(Array.isArray(kv.from)?{from:kv.from as Point}:{}),
     ...(Array.isArray(kv.to)?{to:kv.to as Point}:{}),
     ...(Array.isArray(kv.origins)?{origins:kv.origins as Point[]}:{}),
@@ -1486,7 +1495,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
    }
    s.orders.push({
     id:`ord-${seq}`,time,kind:op,
-    ...(kv.actor?{actor:String(kv.actor)}:{}),
+    ...affiliation,
     ...(Array.isArray(kv.path)?{path:kv.path as Point[]}:{}),
     ...(Array.isArray(kv.from)?{from:kv.from as Point}:{}),
     ...(Array.isArray(kv.to)?{to:kv.to as Point}:{}),
