@@ -589,6 +589,8 @@ export interface SolveWorldPoseOptions {
   commands?: SituationCommandLike[];
   worldCities?: WorldCityObstacle[];
   boxStyle?: EventBoxStyle;
+  textScale?: number;
+  cityLabelScale?: number;
   textAtAnchor?: boolean;
   arrows?: Array<{ from: { x: number; y: number }; to: { x: number; y: number }; start: number; duration: number }>;
   worldMeterPerDesignPx?: number;
@@ -700,6 +702,8 @@ export function solveEventWorldPose(
   const boxStyle = normalizeEventBoxStyle(opts.boxStyle);
   const viewport = opts.viewport;
   const worldCities = opts.worldCities;
+  const sizeScale = opts.textScale ?? 1;
+  const cityLabelScale = opts.cityLabelScale ?? 1;
   const sitEnd = captionEnd(sit);
   const overlapping = (opts.allSituations ?? []).filter(event =>
     event.id !== sit.id && event.time < sitEnd && captionEnd(event) > sit.time
@@ -708,6 +712,8 @@ export function solveEventWorldPose(
   const cacheKey = JSON.stringify([
     'box-v3',
     boxStyle,
+    sizeScale,
+    cityLabelScale,
     sit.id,
     text,
     subtext ?? '',
@@ -728,8 +734,6 @@ export function solveEventWorldPose(
   if (hit) return hit;
 
   const preferredRotRad = resolveEventAxis(sit, wx, wy, opts.orders, opts.commands, opts.frontline);
-  const sizeScale = 1;
-
   const baseMeasure = measureEventBoxSpan(text, sizeScale, 0, -56, boxStyle, subtext);
   const boxW = baseMeasure.boxW + EVENT_BADGE_SLOT;
   const boxH = baseMeasure.boxH;
@@ -769,7 +773,7 @@ export function solveEventWorldPose(
   if (worldCities) {
     for (const c of worldCities) {
       if (Math.abs(c.x - wx) > searchRadiusM + 360 * worldMPerPx || Math.abs(c.y - wy) > searchRadiusM + 140 * worldMPerPx) continue;
-      const r = cityRectKeyed(c, worldMPerPx);
+      const r = cityRectKeyed(c, worldMPerPx * cityLabelScale);
       if (c.minor) minorCities.push(r);
       else majorCities.push(r);
     }
@@ -840,7 +844,7 @@ export function solveEventWorldPose(
 
     let hard = 0;
     if (viewport) {
-      hard += captionViewportPenalty(viewport, wx, wy, ox, oy, boxW, boxH, worldMPerPx, baseMeasure.fontSize);
+      hard += captionViewportPenalty(viewport, wx, wy, ox, oy, boxW, boxH, worldMPerPx, baseMeasure.fontSize, sizeScale);
       if (hard + soft >= bestScore) return false;
     }
 
@@ -974,10 +978,11 @@ export function solveEventWorldPose(
 function captionScreenPlacement(
   {camera, view, width, height}: CaptionViewport,
   wx: number, wy: number, ox: number, oy: number,
-  boxW: number, boxH: number, worldM: number, fontSize: number
+  boxW: number, boxH: number, worldM: number, fontSize: number, textScale: number
 ) {
   const rawScale = worldM / Math.max(1e-3, view.globeFrame?.scale ?? camera.scale);
-  const ds = Math.min(rawScale, Math.max(24, height * 0.032) / fontSize, width * 0.38 / boxW, height * 0.32 / boxH);
+  const maxFontPx = Math.max(24, height * 0.032) * textScale;
+  const ds = Math.min(rawScale, maxFontPx / fontSize, width * 0.38 / boxW, height * 0.32 / boxH);
   const worldScale = worldM * ds / rawScale;
   const center = projectEventPoint(wx + ox * worldScale, wy - oy * worldScale, camera, width, height, view.globe, view.globeFrame);
   return {...center, ds, w: boxW * ds, h: boxH * ds};
@@ -986,9 +991,9 @@ function captionScreenPlacement(
 function captionViewportPenalty(
   viewport: CaptionViewport,
   wx: number, wy: number, ox: number, oy: number,
-  boxW: number, boxH: number, worldM: number, fontSize: number
+  boxW: number, boxH: number, worldM: number, fontSize: number, textScale: number
 ) {
-  const box = captionScreenPlacement(viewport, wx, wy, ox, oy, boxW, boxH, worldM, fontSize);
+  const box = captionScreenPlacement(viewport, wx, wy, ox, oy, boxW, boxH, worldM, fontSize, textScale);
   if (!box.visible) return 100000;
   const pad = 10;
   const x = box.x - box.w/2, y = box.y - box.h/2;
@@ -1010,7 +1015,7 @@ export function keepEventCaptionInView(
 ) {
   const {wx,wy,boxOffsetX,boxOffsetY,boxW,boxH,worldMeterPerDesignPx} = pose;
   const {fontSize} = measureEventBoxSpan(pose.text,pose.sizeScale,0,0,pose.boxStyle,pose.subtext);
-  if (!captionViewportPenalty(viewport,wx,wy,boxOffsetX,boxOffsetY,boxW,boxH,worldMeterPerDesignPx,fontSize)) return pose;
+  if (!captionViewportPenalty(viewport,wx,wy,boxOffsetX,boxOffsetY,boxW,boxH,worldMeterPerDesignPx,fontSize,pose.sizeScale)) return pose;
   return solveEventWorldPose(caption,{...layout,viewport}) ?? pose;
 }
 
@@ -1031,7 +1036,7 @@ export function drawEventCaption(
   const metrics = measureEventBoxSpan(text, sizeScale, 0, 0, boxStyle, subtext);
   const center = captionScreenPlacement(
     {camera,view,width:rw,height:rh,occlusions:[]},
-    pose.wx, pose.wy, pose.boxOffsetX, pose.boxOffsetY, boxW, boxH, worldMeterPerDesignPx, metrics.fontSize
+    pose.wx, pose.wy, pose.boxOffsetX, pose.boxOffsetY, boxW, boxH, worldMeterPerDesignPx, metrics.fontSize, sizeScale
   );
   const {ds} = center;
   const fontPx = metrics.fontSize * ds;

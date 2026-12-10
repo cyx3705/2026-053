@@ -101,6 +101,9 @@ export interface RecordBridgeDeps {
   buildScene?: typeof buildSceneFromBattleScript;
 }
 
+const VIDEO_CITY_LABEL_SCALE = 1.12;
+const VIDEO_EVENT_TEXT_SCALE = 1.875;
+
 /**
  * Creates the offline video recording compositor, async simulation waiter, and `window.nomosRender` bridge.
  */
@@ -234,6 +237,8 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
         return extra;
       })(),
       boxStyle: resolveSituationBoxStyle(view),
+      textScale: VIDEO_EVENT_TEXT_SCALE,
+      cityLabelScale: VIDEO_CITY_LABEL_SCALE,
     };
   }
 
@@ -416,6 +421,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       height: rh,
       fractalDpr: 1,
       cityScale: (strip?.fullWidth ?? rw) / 1600,
+      cityLabelScale: VIDEO_CITY_LABEL_SCALE,
       deterministicFields: renderMode,
       warBorderMap,
       combatCountries: trCountries,
