@@ -2053,6 +2053,7 @@ function rosterCountryId(country:string){
   camera?:CameraInput;
   mapMarker?:MapMarkerOption;
   overlay?:boolean;
+  includeImage?:boolean;
   showArrows?:boolean;
  }){
   return this.runLocked(async()=>{
@@ -2106,7 +2107,7 @@ function rosterCountryId(country:string){
     script.music=resolvedMusic;
     sortBattleScript(script);
    }
-   const fc=this.frameConfig();
+   const fc={...this.frameConfig(params.overlay??false),renderSurface:params.includeImage===true};
    let telemetry=await page.evaluate(async({s,c})=>await(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.startBattle(s,c),{s:script,c:fc});
    this.script=script;
    this.deferredArchive=undefined;
@@ -2133,7 +2134,7 @@ function rosterCountryId(country:string){
     await this.setSolarLongitude(sunsetLongitudeForView(opening.camera,width,height,.94,6));
    }
 
-   const openingFrame=this.frameConfig();
+   const openingFrame={...this.frameConfig(params.overlay??false),renderSurface:params.includeImage===true};
    telemetry=await page.evaluate(async({kf,c})=>await(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.setCamera(kf,c),{kf:camKf,c:openingFrame});
 
    const initialInputs:DirectorEventInput[]=[];
@@ -2186,7 +2187,7 @@ function rosterCountryId(country:string){
 
    this.telemetry=telemetry;
    await this.persistDraft();
-   const imageBase64=await this.grabScreenshot(page,'jpeg',params.previewWidth);
+   const imageBase64=params.includeImage===true?await this.grabScreenshot(page,'jpeg',params.previewWidth):'';
    const code=formatBattleScript(this.script);
    const guidance=computeBattleGuidance(telemetry,this.script.meta.duration);
    this.pendingFactions=undefined;
@@ -2315,13 +2316,125 @@ function rosterCountryId(country:string){
    else if(!anchor&&ckptHit?.entry.directorGrid&&targetTime===ckptHit.entry.time)await this.checkpoints.bindAnchor(ckptHit.entry,script,draftPath,origin);
    this.lastCheckpointTime=telemetry.time;
    this.lastCheckpointEpoch=targetClock.epochIndex;
-   const imageBase64=params.includeImage===false?'':await this.grabScreenshot(page,'jpeg',params.previewWidth);
+   const imageBase64=params.includeImage===true?await this.grabScreenshot(page,'jpeg',params.previewWidth):'';
    const guidance=computeBattleGuidance(telemetry,this.script.meta.duration);
    const scriptCode=params.includeScriptCode===false?'':anchor?await readFile(draftPath,'utf8'):formatBattleScript(this.script);
    const scriptBytes=scriptCode?Buffer.byteLength(scriptCode):(await stat(draftPath)).size;
    this.pendingFactions=undefined;
    return{telemetry,guidance,scriptCode,scriptBytes,imageBase64};
   },true,false);
+ }
+
+ async attackCities(params:{
+  expectedRevision?:number;
+  attacks:Array<{
+   city:string;
+   side?:'red'|'blue';
+   title:string;
+   text?:string;
+   delaySeconds?:number;
+  }>;
+  advanceSeconds?:number;
+  autoRebase?:boolean;
+ }){
+  return this.runLocked(async()=>{
+   if(!this.script||!this.telemetry)throw Error('No active battle. Call nomos_start_battle first.');
+   if(this.arbitrationSession||this.script.settlement)throw Error('当前战局已经停战');
+   if(!Array.isArray(params?.attacks)||!params.attacks.length)throw Error('请至少指定一个要进攻的城市 (attacks)');
+   const advanceSec=params.advanceSeconds??6;
+   if(!Number.isFinite(advanceSec)||advanceSec<0||advanceSec>60)throw Error('advanceSeconds 须为 0..60 秒');
+   const page=await this.ensureSession();
+   const baseTel=this.telemetry;
+   const t=baseTel.time;
+   const hasWarFactions=Boolean((baseTel.factions?.red?.length&&baseTel.factions?.blue?.length)||(!baseTel.factions&&baseTel.participants.length>=2));
+   if(!hasWarFactions){
+    const pendingWarTr=this.script.transitions?.find(tr=>tr.kind==='alliance'&&t>=tr.time-1e-6&&t<tr.time+tr.duration-1e-4);
+    if(pendingWarTr){
+     throw Error(`宣战转场尚未结束，请先推进至 T+${(pendingWarTr.time+pendingWarTr.duration).toFixed(1)}s 后再发起进攻。`);
+    }
+    throw Error('当前为战前和平阶段（尚未开战），请先通过 nomos_switch_faction(action="assign", red, blue) 宣布开战后再进攻城市。');
+   }
+
+   let localSeq=this.seq;
+   const resolvedEntries:BattleOrderEntry[]=[];
+   const resolvedEvents:BattleSituationEntry[]=[];
+   const implicitEventCounts=new Map<number,number>();
+   const nextEventId=()=>'sit-'+(++localSeq);
+
+   for(const atk of params.attacks){
+    if(!atk||typeof atk.city!=='string'||!atk.city.trim())throw Error('attacks[].city 不能为空');
+    assertModelEventContent(atk.title,atk.text);
+    const plan=await page.evaluate(arg=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.planCityAdvance!(arg),{
+     city:atk.city.trim(),
+     ...(atk.side?{side:atk.side}:{}),
+     pressure:78,
+     duration:300,
+     allowDistant:true,
+     guaranteed:true,
+     untilTarget:true
+    });
+    const delay=Math.max(0,atk.delaySeconds??0);
+    const cmdTime=Math.max(t,t+delay);
+    const entry:BattleOrderEntry={...cityPressureOrder(plan),id:'ord-'+(++localSeq),time:cmdTime};
+    resolvedEntries.push(entry);
+
+    let sitTime=cmdTime;
+    if(atk.delaySeconds===undefined){
+     const index=implicitEventCounts.get(cmdTime)??0;
+     implicitEventCounts.set(cmdTime,index+1);
+     sitTime=cmdTime+defaultRoundEventOffset(index);
+    }
+    resolvedEvents.push(this.situationEntry({
+     title:atk.title,
+     text:atk.text??'',
+     side:plan.side
+    },baseTel,nextEventId,{
+     time:sitTime,
+     point:plan.city.world,
+     side:plan.side,
+     orderId:entry.id,
+     orderKind:entry.kind
+    }));
+   }
+
+   const maxDur=this.script.settlement?this.script.meta.duration:Infinity;
+   const targetTime=Math.min(maxDur,t+advanceSec);
+   await this.saveRound(page);
+   const fc={...this.frameConfig(false),renderSurface:false};
+   const result=await page.evaluate(async({step,c})=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.advance(step,c),{
+    step:{
+     to:targetTime,
+     live:!!this.onLiveFrame,
+     orders:resolvedEntries,
+     situations:resolvedEvents
+    },c:fc
+   });
+   this.seq=localSeq;
+   const finalTel=result.telemetry;
+   const resolvedOrders=result.resolvedCount;
+   for(const entry of resolvedEntries)this.script.orders.push(entry);
+   for(const ev of resolvedEvents)upsertById(this.script.situations,ev);
+
+   const elapsedStep=Math.max(0,Number((finalTel.time-t).toFixed(2)));
+   const redDelta=Number((finalTel.shares.red-baseTel.shares.red).toFixed(2));
+   finalTel.momentum={
+    redDeltaPct:redDelta,
+    redRatePctPerSec:elapsedStep>0.05?Number((redDelta/elapsedStep).toFixed(4)):0,
+    elapsedStepSeconds:elapsedStep
+   };
+   finalTel.recentlyCompletedEvents=collectCompletedEvents(this.script.situations,t,finalTel.time);
+   const captured=collectCapturedCities(baseTel.cities,finalTel.cities);
+   if(captured.length)finalTel.capturedCities=captured;
+   sortBattleScript(this.script);
+   this.script.meta.duration=resolvedEvents.reduce((end,event)=>Math.max(end,situationEndTime(event)),
+    Math.max(this.script.meta.duration,finalTel.time));
+   this.telemetry=finalTel;
+   this.pressurePlan=undefined;
+   this.directedThrough=Math.max(this.directedThrough,finalTel.time);
+   await this.persistDraft();
+   await this.maybeSaveCheckpoint(page,false);
+   return{telemetry:finalTel,resolvedOrders,imageBase64:''};
+  });
  }
 
  async issueCommands(params:{
@@ -2784,7 +2897,7 @@ function rosterCountryId(country:string){
     if(placement.to&&!sit.to)sit.to=placement.to;
    }
    this.defaultView=(await this.readPersistedViewerDefaults()).view;
-   const fc={...this.frameConfig(params.overlay),renderSurface:params.includeImage!==false};
+   const fc={...this.frameConfig(params.overlay??false),renderSurface:params.includeImage===true};
    const telemetry=await page.evaluate(async({s,c})=>await(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.writeSituation(s,c),{s:sit,c:fc});
    upsertById(this.script.situations,sit);
    sortBattleScript(this.script);
@@ -2804,7 +2917,7 @@ function rosterCountryId(country:string){
    if(this.arbitrationSession)throw Error('请先确认或取消仲裁');
    const maxDur=this.script.settlement?this.script.meta.duration:Infinity;
    this.defaultView=(await this.readPersistedViewerDefaults()).view;
-   const fc={...this.frameConfig(params.overlay),renderSurface:params.includeImage!==false};
+   const fc={...this.frameConfig(params.overlay??false),renderSurface:params.includeImage===true};
    let telemetry:BattleTelemetry;
    let restored:DirectorCheckpointEntry|undefined;
    if(params.rewindTo!==undefined){

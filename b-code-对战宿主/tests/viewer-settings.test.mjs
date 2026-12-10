@@ -323,11 +323,12 @@ test('GATE: director and MCP always use frontend viewer settings for frontFieldS
  assert.equal(startProps.includes('temperature'),false,'nomos_start_battle must not accept custom temperature');
  assert.equal(startProps.includes('temperatureMin'),false,'nomos_start_battle must not accept custom temperatureMin');
 
- const cmdTool=await describe('nomos_issue_commands');
+ const cmdTool=await describe('nomos_attack_city');
  await discovery.close();
- assert.ok(cmdTool,'nomos_issue_commands tool must exist');
+ assert.ok(cmdTool,'nomos_attack_city tool must exist');
  const cmdProps=Object.keys(cmdTool.inputSchema.properties||{});
- assert.equal(cmdProps.includes('dynamics'),false,'nomos_issue_commands must not override frontend dynamics');
+ assert.equal(cmdProps.includes('dynamics'),false,'nomos_attack_city must not override frontend dynamics');
+ assert.equal(cmdProps.includes('includeImage'),false,'nomos_attack_city must not accept image flags');
 
  const dir=await mkdtemp(join(tmpdir(),'nomos-gate-'));
  const director=new NomosDirector({draftDirectory:dir});
@@ -351,6 +352,11 @@ test('GATE: director and MCP always use frontend viewer settings for frontFieldS
   async evaluate(fn,arg){
    const src=String(fn);
    if(src.includes('sharedMap'))return {field:'{}'};
+   if(src.includes('planCityAdvance'))return {
+    city:{name:'Poznan',zhName:'波兹南',world:[1880000,6870000]},
+    side:'red',actor:'Germany',point:[1650000,6850000],target:[1880000,6870000],
+    pressure:92,duration:300,untilTarget:true,guaranteed:true,sectorMetres:65000,frontDistanceKm:230,maxFrontDistanceKm:350
+   };
    if(arg?.step){
     director.telemetry={...(director.telemetry||baseTel),time:arg.step.to};
     return {telemetry:director.telemetry,resolvedCount:arg.step.orders.length};
@@ -362,7 +368,7 @@ test('GATE: director and MCP always use frontend viewer settings for frontFieldS
  };
 
  const mcp=new UnifiedNomosMcp({director});
- await mcp.callTool('nomos_start_battle',{
+ const startReply=await mcp.callTool('nomos_start_battle',{
   attacker:'Germany',
   defender:'Poland',
   includeIntro:false,
@@ -371,12 +377,14 @@ test('GATE: director and MCP always use frontend viewer settings for frontFieldS
   temperature:1.0,
   temperatureMin:0
  });
+ assert.equal(startReply.content.some(c=>c.type==='image'),false,'nomos_start_battle must not return screenshots');
  assert.deepEqual(director.script.initialDynamics,frontendDynamics,'startBattle must use frontend persisted dynamics and ignore custom overrides');
 
- await mcp.callTool('nomos_issue_commands',{
-  commands:[{point:'R0',pressure:60,event:{text:'德军试探性推进',duration:12}}],
-  dynamics:{fieldStrength:0.2,temperature:0.5,temperatureMin:0},
-  stepMode:'none'
+ const atkReply=await mcp.callTool('nomos_attack_city',{
+  attacks:[{city:'Poznan',title:'德军挺进波兹南'}],
+  advanceSeconds:0
  });
- assert.equal(director.script.dynamicsChanges.length,0,'issueCommands must not inject dynamicsChanges overriding frontend settings');
+ assert.equal(atkReply.content.some(c=>c.type==='image'),false,'nomos_attack_city must not return screenshots');
+ assert.deepEqual(director.script.situations.at(-1).point,[1880000,6870000],'situation must anchor exactly to target city coordinates');
+ assert.equal(director.script.dynamicsChanges.length,0,'attackCities must not inject dynamicsChanges overriding frontend settings');
 });

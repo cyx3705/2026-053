@@ -1,28 +1,8 @@
-import {BATTLE_MAP_MARKER_KINDS} from '../contracts/map-markers.js';
 import {battleMcpCommands} from '../contracts/command-bindings.js';
 
-const PREVIEW_WIDTH={type:'integer',minimum:0,maximum:4096,default:960,description:'像素宽，0原图'};
 const PAIR_SCHEMA={type:'array',minItems:2,maxItems:2,items:{type:'number'}};
-const COORD_REF={$ref:'#/$defs/xy'};
-const COORD_DEFS={xy:{
- ...PAIR_SCHEMA,type:['string','array','object'],
- description:'锚点或城市名；数对-10..1010为画面坐标，其余为墨卡托米。',
- minProperties:1,maxProperties:1,additionalProperties:false,
- properties:{
-  anchor:{type:'string'},city:{type:'string'},
-  norm:{...PAIR_SCHEMA,items:{type:'number',minimum:0,maximum:1000},description:'左上[0,0]，右下[1000,1000]'},
-  world:PAIR_SCHEMA
- }
-}};
-// The full marker contract is on write_situation; the per-method notes link to it.
+// The full marker contract is on diplomatic tools; the per-method notes link to it.
 const MARKER_SCHEMA={type:['boolean','string','object']};
-const DETAILED_MARKER_SCHEMA={
- description:'true用默认标识，false关闭。',
- anyOf:[{enum:[true,false,...BATTLE_MAP_MARKER_KINDS]},{type:'object',properties:{
-  marker:{enum:BATTLE_MAP_MARKER_KINDS},title:{type:'string'},country:{type:'string'},targetCountry:{type:'string'},point:COORD_REF,to:COORD_REF,
-  scale:{type:'number',minimum:0.5,maximum:2.5}
- }}]
-};
 
 const WORLD_REF={$ref:'#/$defs/world'};
 const WORLD_DEFS={world:PAIR_SCHEMA};
@@ -39,24 +19,6 @@ const DRAFT_EDIT={...areaSelection(undefined,WORLD_REF),properties:{...areaSelec
 
 export const BGM_CATEGORIES=['anthem','march','classical','folk','country','ambient','other'] as const;
 export const isolatedBattleNote='隔离宿主设 NOMOS_PORT、NOMOS_RUNTIME_DIR，stdio 设 NOMOS_URL。';
-
-const EVENT_SCHEMA={
- type:'object',
- description:'地图事件（自动渲染标志、标题与可选解释小字）。位置由程序自动分配（无需传point）。',
- properties:{
-  id:{type:'string'},
-  delaySeconds:{type:'number'},
-  title:{type:'string',description:'事件主标题'},
-  text:{type:'string',description:'可选解释小字'},
-  atTime:{type:'number'},
-  side:{enum:['red','blue','neutral']},
-  scale:{type:'number',minimum:0.7,maximum:1.5},
-  angle:{type:'number'},
-  curvature:{type:'number',minimum:-1.5,maximum:1.5},
-  mapMarker:MARKER_SCHEMA
- },
- anyOf:[{required:['title']},{required:['text']}]
-};
 
 const MUSIC_CUE_SCHEMA={
  type:'object',
@@ -324,13 +286,11 @@ export const battleDirectingTools=[
  },
   {
   name:'nomos_start_battle',
-  description:'建剧本存current.nomos，red/blue或peacetime开局。',
+  description:'建剧本存current.nomos，red/blue或peacetime开局（返回纯文本遥测与分级城市列表）。',
   inputSchema:{
    type:'object',
-   $defs:COORD_DEFS,
    properties:{
     verbose:{type:'boolean'},
-    previewWidth:PREVIEW_WIDTH,
     attacker:{type:'string',description:'红方'},
     defender:{type:'string',description:'蓝方'},
     red:{type:'array',items:{type:'string'}},
@@ -344,104 +304,60 @@ export const battleDirectingTools=[
     includeIntro:{type:'boolean',default:true},
     daylight:{type:'boolean',default:true},
     sunLon:{type:'number',minimum:-180,maximum:180},
-    events:{type:'array',items:EVENT_SCHEMA},
-    music:{type:'array',items:MUSIC_CUE_SCHEMA,description:'开局BGM(须先试听)'},
-    mapMarker:MARKER_SCHEMA,
-    overlay:{type:'boolean',description:'0..1000网格(默认true)'}
+    music:{type:'array',items:MUSIC_CUE_SCHEMA,description:'开局BGM(须先试听)'}
    }
   }
  },
  {
   name:'nomos_resume_battle',
-  description:'从剧本、导出目录或current.nomos恢复并替换宿主战局。',
+  description:'从剧本、导出目录或current.nomos恢复战局（返回纯文本遥测与城市列表）。',
   inputSchema:{
    type:'object',
    properties:{
     verbose:{type:'boolean'},
-    previewWidth:PREVIEW_WIDTH,
     scriptSource:{type:'string',description:'剧本正文或路径(优先folder)'},
     folder:{type:'string',description:'导出目录名(省则恢复current.nomos)'},
     seekTo:{type:'number',description:'正片秒数'},
-    rewindTo:{type:'number',description:'回退并截断秒数'},
-    overlay:{type:'boolean'},
-    includeImage:{type:'boolean'}
+    rewindTo:{type:'number',description:'回退并截断秒数'}
    }
   }
  },
  {
   name:battleMcpCommands.orders,
-  description:'合批推进、情势、镜头与配乐。',
+  description:'向指定城市发起进攻并锚定战报，推进战局并返回更新后的城市距前线距离（纯文本无图）。',
   inputSchema:{
    type:'object',
-   $defs:COORD_DEFS,
+   required:['attacks'],
+   additionalProperties:false,
    properties:{
     verbose:{type:'boolean'},
-    previewWidth:PREVIEW_WIDTH,
     expectedRevision:{type:'integer',description:'传上轮rev，失效返state_changed'},
-    commands:{
+    attacks:{
      type:'array',
+     minItems:1,
+     description:'本轮进攻的目标城市列表（1..N个，可多线或双方同时反扑拉锯）',
      items:{
       type:'object',
+      required:['city','title'],
+      additionalProperties:false,
       properties:{
-       point:COORD_REF,
-       pressure:{type:'number',minimum:0,maximum:100,description:'0停，字幕用event(s)'},
-       mode:{enum:['push','encircle','pincer'],description:'默认push；pincer点落被围方'},
-       side:{enum:['red','blue'],description:'省略时按点号自动推断'},
-       actor:{type:'string'},
-       duration:{type:'number',description:'施压时长；省略时默认目标未攻占前持续施压'},
-       untilTarget:{type:'boolean',description:'目标未攻占前压力不结束（省略 duration 时默认 true）'},
-       delaySeconds:{type:'number'},
-       event:EVENT_SCHEMA
-      },
-      required:['point','pressure']
-     }
-    },
-    chronicles:{type:'array',items:{type:'object',required:['kind','title']},description:'同 write_chronicle 单条参数'},
-    colors:{type:'array',items:{type:'object',required:['country','color']},description:'同 set_country_color 单条参数'},
-    pressures:{
-     type:'object',
-     additionalProperties:{type:'number',minimum:0,maximum:100},
-     description:'锚点力度如{"R3":88},省为0'
-    },
-    cityAdvances:{
-     type:'array',
-     description:'向邻近战线的城市施压',
-     items:{
-      type:'object',
-      required:['city'],
-      properties:{
-       city:{type:'string'},
-       side:{enum:['red','blue']},
-       pressure:{type:'number',minimum:10,maximum:100},
-       duration:{type:'number',description:'施压时长；省略时默认目标未攻占前持续施压'},
-       untilTarget:{type:'boolean',description:'目标未攻占前压力不结束（省略 duration 时默认 true）'},
-       delaySeconds:{type:'number'},
-       event:{type:'object',anyOf:[{required:['title']},{required:['text']}],properties:{title:{type:'string'},text:{type:'string'},side:{enum:['red','blue','neutral']}}}
+       city:{type:'string',description:'目标城市名（取自cities[].city）'},
+       side:{enum:['red','blue'],description:'省略时自动由未控该城一方进攻'},
+       title:{type:'string',description:'写明具体国家/政权的战报标题（将直接锚定于该城市）'},
+       text:{type:'string',description:'可选战报说明小字'},
+       delaySeconds:{type:'number',minimum:0,description:'可选，本轮内延迟下令秒数'}
       }
      }
     },
-    events:{type:'array',items:{$ref:'#/properties/commands/items/properties/event'},description:'建议一轮2–3条，默认间隔0.5秒'},
-    music:{type:'array',items:MUSIC_CUE_SCHEMA},
-    stepMode:{enum:['next_event','all_events','fixed','advance','until_target','none']},
-    advanceSeconds:{type:'number',description:'固定推进秒数(0不推进)'},
-    untilOffset:{type:'number'},
-    autoRebase:{type:'boolean',default:true,description:'锚点有效自动重试；false返state_changed'},
-    stopOnCityCapture:{type:'boolean'},
-    allowZeroEvents:{type:'boolean',description:'仅尾声留白允许0事件'},
-    overlay:{type:'boolean'},
-    includeImage:{type:'boolean',default:true}
+    advanceSeconds:{type:'number',minimum:0,maximum:60,default:6,description:'本轮推演推进秒数'},
+    autoRebase:{type:'boolean',default:true,description:'修订变更自动重基准'}
    }
   }
  },
  {
-  name:'nomos_write_situation',
-  description:'添加或按 id 更新模型指定的表面烘焙短句。',
-  inputSchema:{...EVENT_SCHEMA,$defs:COORD_DEFS,properties:{...EVENT_SCHEMA.properties,mapMarker:DETAILED_MARKER_SCHEMA,includeImage:{type:'boolean'}}}
- },
- {
   name:'nomos_set_country_color',
   description:'闪白后切换国家版图与边界色，支持多次变色。',
-  inputSchema:{type:'object',required:['country','color'],properties:{country:{type:'string'},color:{type:'array',items:{type:'number'},minItems:3,maxItems:3},time:{type:'number'},title:{type:'string'},text:{type:'string'},freeze:{type:'boolean'},includeImage:{type:'boolean'}}}
+  inputSchema:{type:'object',required:['country','color'],properties:{country:{type:'string'},color:{type:'array',items:{type:'number'},minItems:3,maxItems:3},time:{type:'number'},title:{type:'string'},text:{type:'string'},freeze:{type:'boolean'}}}
  },
  {
   name:'nomos_undo_round',
@@ -450,11 +366,10 @@ export const battleDirectingTools=[
  },
  {
   name:battleMcpCommands.timeline,
-  description:'回放/回退/推进，默认返回截图和摘要。',
+  description:'回放/回退/推进时间轴，返回纯文本遥测与城市距前线距离。',
   inputSchema:{
    type:'object',
    properties:{
-    previewWidth:PREVIEW_WIDTH,
     expectedRevision:{type:'integer'},
     stepMode:{enum:['next_event','fixed']},
     advanceToNextEvent:{type:'boolean'},
@@ -462,9 +377,7 @@ export const battleDirectingTools=[
     allowZeroEvents:{type:'boolean'},
     seekTo:{type:'number'},
     rewindTo:{type:'number'},
-    verbose:{type:'boolean',description:'展开锚点和事件明细'},
-    overlay:{type:'boolean'},
-    includeImage:{type:'boolean'}
+    verbose:{type:'boolean'}
    }
   }
  },

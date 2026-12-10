@@ -185,7 +185,10 @@ export interface Drive {
   pointPush?: boolean;
   encirclePush?: boolean;
   cityPush?: boolean;
+  guaranteed?: boolean;
   untilTarget?: boolean;
+  launchX?: number;
+  launchY?: number;
   targetX?: number;
   targetY?: number;
   lengthMetres?: number;
@@ -316,6 +319,7 @@ export interface Scenario {
     pointPush?: boolean;
     encirclePush?: boolean;
     cityPush?: boolean;
+    guaranteed?: boolean;
     from?: number[];
     to?: number[];
     orderId?: string;

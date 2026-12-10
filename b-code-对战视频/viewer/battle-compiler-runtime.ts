@@ -22,6 +22,7 @@ import {
  applyFactionTransition,
  computeEncirclementJudgmentMetres,
  computeFrontlineOrderModifiers,
+ computeGeographicDistanceMetres,
  computeGeographicGridCellMetres,
  computeMaxCityAdvanceDistanceMetres,
  computePointPressurePhysics,
@@ -597,12 +598,13 @@ export function expandOrderItems(
  order:BattleOrderEntry,
  arrows:any,
  frontline:any
-):{from?:XY;to?:XY;point?:XY;target?:XY;pressure?:number;side?:'red'|'blue';pointPush?:boolean;encirclePush?:boolean;cityPush?:boolean;untilTarget?:boolean;kind:'attack'|'defend'|'pressure'|'encircle';actor?:string;duration?:number;startOffset?:number;sectorMetres?:number;pressureGroundMetresPerSecond?:number;caption?:string;orderId?:string;orderKind?:string}[]{
+):{from?:XY;to?:XY;point?:XY;target?:XY;pressure?:number;side?:'red'|'blue';pointPush?:boolean;encirclePush?:boolean;cityPush?:boolean;guaranteed?:boolean;untilTarget?:boolean;kind:'attack'|'defend'|'pressure'|'encircle';actor?:string;duration?:number;startOffset?:number;sectorMetres?:number;pressureGroundMetresPerSecond?:number;caption?:string;orderId?:string;orderKind?:string}[]{
  const base={
   ...(order.actor?{actor:order.actor}:{}),
   ...(order.side?{side:order.side}:{}),
-  ...(order.duration!==undefined?{duration:order.duration}:order.untilTarget?{duration:180}:{}),
+  ...(order.duration!==undefined?{duration:order.duration}:order.untilTarget?{duration:300}:{}),
   ...(order.untilTarget?{untilTarget:true}:{}),
+  ...(order.guaranteed?{guaranteed:true}:{}),
   ...(order.sectorMetres!==undefined?{sectorMetres:order.sectorMetres}:{}),
   ...(order.pressureGroundMetresPerSecond!==undefined?{pressureGroundMetresPerSecond:order.pressureGroundMetresPerSecond}:{}),
   ...(order.caption?{caption:order.caption}:{}),
@@ -639,7 +641,9 @@ export function expandOrderItems(
   const phys=computePointPressurePhysics(order.pressure??(isCity?80:isEnc?75:50),geoCellMetres,solverCellMetres);
   const gapSolverM=target?Math.hypot(target.x-pointXY.x,target.y-pointXY.y)/metric:0;
   const sectorMetres=order.sectorMetres??(isCity
-   ?Math.round(Math.max(phys.sectorMetres*sectorScale,solverCellMetres*4.5,26000,gapSolverM*1.28+solverCellMetres*3.0))
+   ?(order.guaranteed
+    ?Math.round(Math.min(115000,Math.max(phys.sectorMetres*sectorScale,solverCellMetres*5.0,42000)))
+    :Math.round(Math.max(phys.sectorMetres*sectorScale,solverCellMetres*4.5,26000,gapSolverM*1.28+solverCellMetres*3.0)))
    :(isEnc
     ?Math.max(Math.round(phys.sectorMetres*sectorScale),Math.round(Math.min(Math.max(18000,solverCellMetres*9)*sectorScale,Math.max(solverCellMetres*2.2,gapSolverM*0.45))))
     :undefined));
@@ -1399,7 +1403,7 @@ export function battleTelemetryCamera(camera:Camera,w:number,h:number,globe:bool
  return {x:camera.x,y:camera.y,scale:camera.scale,width:w,height:h,projection:globe?'globe':'flat'};
 }
 
-export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:number,citiesList:any[],aliases:Record<string,string>={},globe?:GlobeCamera|null):BattleTelemetry{
+export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:number,citiesList:any[],aliases:Record<string,string>={},globe?:GlobeCamera|null,opts?:{skipAnchors?:boolean}):BattleTelemetry{
  const m=frontline.modelData;
  const gw=m.width,gh=m.height,b=m.bounds,dx=(b[2]-b[0])/(gw-1),dy=(b[3]-b[1])/(gh-1);
  const field:Float32Array|undefined=frontline.colors?.field;
@@ -1433,6 +1437,7 @@ export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:nu
  }
 
  const maxCityDistM=computeMaxCityAdvanceDistanceMetres(b,gw,gh);
+ const nearMinorDistM=Math.max(60000,Math.min(180000,computeGeographicDistanceMetres([b[0],b[1]],[b[2],b[3]])*0.16));
  const total=Math.max(1,redCount+blueCount);
  const isPeacetime=Boolean(frontline.scene?.peacetime);
  const activeFactions=frontline.activeFactions?.()??m.factions??(isPeacetime?{red:[],blue:[]}:{
@@ -1503,13 +1508,18 @@ export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:nu
    }
   }
   const nx=Math.round(sx/w*1000),ny=Math.round(sy/h*1000);
-  const zhName=CITY_ZH_NAMES[c.id]||CITY_ZH_NAMES[c.name];
+  const zhName=CITY_ZH_NAMES[c.id]||CITY_ZH_NAMES[c.name]||c.zhName;
+  const popVal=Number(c.pop??c.population);
   const item:BattleCityTelemetry={
-   name:c.name,id:c.id,...(zhName?{zhName}:{}),capital:!!c.capital,owner,homeSide,inView,norm:[nx,ny],world:[Math.round(c.x),Math.round(c.y)],
+   name:c.name,id:c.id,...(zhName?{zhName}:{}),capital:!!c.capital,
+   ...(c.provincial?{provincial:true}:{}),...(c.minor?{minor:true}:{}),
+   ...(Number.isFinite(popVal)&&popVal>0?{pop:popVal}:{}),
+   owner,homeSide,inView,norm:[nx,ny],world:[Math.round(c.x),Math.round(c.y)],
    ...(frontDistanceKm!==undefined?{frontDistanceKm,reachable}:{})
   };
+  const nearMinor=Boolean(c.minor&&frontDistanceKm!==undefined&&frontDistanceKm*1000<=nearMinorDistM);
   if(inView)inViewCities.push(item);
-  else if(owner!=='Neutral'&&(c.capital||reachable||extraCities.length<40))extraCities.push(item);
+  else if(owner!=='Neutral'&&(c.capital||c.provincial||!c.minor||reachable||nearMinor||extraCities.length<60))extraCities.push(item);
  }
  cities.push(...inViewCities,...extraCities);
 
@@ -1562,7 +1572,7 @@ export function collectBattleTelemetry(frontline:any,camera:Camera,w:number,h:nu
   sceneBounds:sceneDomainBounds(frontline.scene,frontline.scene.bounds,Boolean(globe))!,
   gridCellMetres:computeGeographicGridCellMetres(b,gw,gh),
   camera:battleTelemetryCamera(camera,w,h,Boolean(globe)),
-  anchors:(isSettled||inPeacetime)?[]:extractFrontlineAnchors(frontline,camera,w,h,8,globe),
+  anchors:(isSettled||inPeacetime||opts?.skipAnchors)?[]:extractFrontlineAnchors(frontline,camera,w,h,8,globe),
   cities,
   pockets:{red:pRed,blue:pBlue,cellsRed:cRed,cellsBlue:cBlue},
   situation:sit&&sitDisplay?{title:sitDisplay.title,text:sitDisplay.subtext??'',time:sit.time}:null,

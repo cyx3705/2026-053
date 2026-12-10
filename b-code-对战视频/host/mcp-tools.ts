@@ -13,26 +13,8 @@ function imageBlock(imageBase64?:string,include=true){
  return{type:'image',data:imageBase64,mimeType:imageBase64.startsWith('iVBOR')?'image/png':'image/jpeg'};
 }
 
-function summarizeGuidance(g:BattleGuidance){
- return{
-  spanKm:[g.theaterSpanKm.width,g.theaterSpanKm.height],
-  cellKm:g.gridCellKm,
-  scale:g.scaleAttenuation,
-  pressureSpeedMultiplier:g.pressureSpeedMultiplier,
-  encKm:g.encirclementJudgmentKm,
-  ...(g.maxCityAdvanceKm!==undefined?{cityKm:g.maxCityAdvanceKm}:{}),
-  push:{
-   probe:g.recommendedProbePressure0to100,
-   steady:g.recommendedSteadyPressure0to100,
-   heavy:g.recommendedBreakthroughPressure0to100
-  },
-  defaultDur:g.defaultPushDuration
- };
-}
-
-function battleOpening(t:BattleTelemetry,g:BattleGuidance,verbose:boolean){
- return verbose?{...summarizeTelemetry(t,{includeCities:8}),guidance:summarizeGuidance(g)}:
-  {...summarizeTelemetry(t,{compactCommands:true}),dur:t.duration};
+function battleOpening(t:BattleTelemetry,_g:BattleGuidance,_verbose:boolean){
+ return{...summarizeTelemetry(t),dur:t.duration};
 }
 
 function summarizeSettlementPreview(preview:any){
@@ -269,7 +251,7 @@ export const battleToolHandlers:Record<BattleCommand,(args:any,context:BattleToo
   return politicalResult(res,args?.verbose===true);
  },
  async nomos_continue_battle(args,{director}){
-  const wantImage=args?.includeImage!==false;
+  const wantImage=args?.includeImage===true;
   const res=await director.continueAfterSettlement(wantImage);
   const compact={...res.summary,transition:res.summary.transition?summarizeTransition(res.summary.transition):null,telemetry:summarizeTelemetry(res.summary.telemetry)};
   const content:any[]=[{type:'text',text:JSON.stringify(compact)}];
@@ -316,57 +298,41 @@ export const battleToolHandlers:Record<BattleCommand,(args:any,context:BattleToo
   return{content:[{type:'text',text:JSON.stringify({...page,countries:rows.map(c=>({id:c.id,zh:c.zhName,nb:c.neighbors}))})}]};
  },
  async nomos_start_battle(args,{director}){
-  const {fieldStrength:_fs,temperature:_t,temperatureMin:_tmin,surgeKm:_sk,camera:_cam,...safeArgs}=args??{};
-  const res=await director.startBattle({...safeArgs,previewWidth:previewWidth(args?.previewWidth),showArrows:false});
-  const img=imageBlock(res.imageBase64,true);
+  const {fieldStrength:_fs,temperature:_t,temperatureMin:_tmin,surgeKm:_sk,camera:_cam,overlay:_ov,previewWidth:_pw,includeImage:_img,events:_ev,situation:_sit,...safeArgs}=args??{};
+  const res=await director.startBattle({...safeArgs,overlay:false,includeImage:false,showArrows:false});
   return{
    content:[
-    {type:'text',text:JSON.stringify({...battleOpening(res.telemetry,res.guidance,args?.verbose===true),...(res.music?.length?{musicCues:res.music.length}:{})})},
-    ...(img?[img]:[])
+    {type:'text',text:JSON.stringify({...battleOpening(res.telemetry,res.guidance,args?.verbose===true),...(res.music?.length?{musicCues:res.music.length}:{})})}
    ]
   };
  },
  async nomos_resume_battle(args,{director}){
-  const res=await director.resumeBattle({...args,previewWidth:previewWidth(args?.previewWidth),showArrows:false,includeScriptCode:false});
-  const img=imageBlock(res.imageBase64,args?.includeImage!==false);
+  const {overlay:_ov,previewWidth:_pw,includeImage:_img,...safeArgs}=args??{};
+  const res=await director.resumeBattle({...safeArgs,overlay:false,includeImage:false,showArrows:false,includeScriptCode:false});
   return{
    content:[
-    {type:'text',text:JSON.stringify({...battleOpening(res.telemetry,res.guidance,args?.verbose===true),scriptBytes:res.scriptBytes})},
-    ...(img?[img]:[])
+    {type:'text',text:JSON.stringify({...battleOpening(res.telemetry,res.guidance,args?.verbose===true),scriptBytes:res.scriptBytes})}
    ]
   };
  },
  async [battleMcpCommands.orders](args,{director}){
-  const wantImage=args?.includeImage!==false;
-  const {dynamics:_dyn,camera:_cam,...safeArgs}=args??{};
-  const res=await director.issueCommands({...safeArgs,previewWidth:previewWidth(args?.previewWidth),showArrows:false,includeImage:wantImage});
-  const img=imageBlock(res.imageBase64,wantImage);
+  const res=await director.attackCities(args||{});
   return{
    content:[
-    {type:'text',text:JSON.stringify({...(args?.verbose&&res.resolvedOrders>0?{orders:res.resolvedOrders}:{}),...(args?.verbose&&args?.music?{musicCues:res.music?.length??0}:{}),...summarizeTelemetry(res.telemetry,{orderReceipt:true,compactCommands:args?.verbose!==true})})},
-    ...(img?[img]:[])
+    {type:'text',text:JSON.stringify({...(args?.verbose&&res.resolvedOrders>0?{orders:res.resolvedOrders}:{}),...summarizeTelemetry(res.telemetry,{orderReceipt:true,compactCommands:args?.verbose!==true})})}
    ]
   };
- },
- async nomos_write_situation(args,{director}){
-  const res=await director.writeSituation(args);
-  const content:any[]=[{type:'text',text:JSON.stringify(summarizeTelemetry(res.telemetry))}];
-  const img=imageBlock(res.imageBase64,args?.includeImage!==false);
-  if(img)content.push(img);
-  return{content};
  },
  async nomos_undo_round(args,{director}){
   const tel=await director.undoRound();
   return {content:[{type:'text',text:JSON.stringify(summarizeTelemetry(tel,{compactStep:true}))}]};
  },
  async [battleMcpCommands.timeline](args,{director}){
-  const wantImage=args?.includeImage!==false;
-  const res=await director.stepOrSeek({...args,previewWidth:previewWidth(args?.previewWidth),showArrows:false,includeImage:wantImage});
-  const img=imageBlock(res.imageBase64,wantImage);
+  const {overlay:_ov,previewWidth:_pw,includeImage:_img,...safeArgs}=args??{};
+  const res=await director.stepOrSeek({...safeArgs,overlay:false,includeImage:false,showArrows:false});
   return{
    content:[
-    {type:'text',text:JSON.stringify(summarizeTelemetry(res.telemetry,{compactStep:args?.verbose!==true,includeAnchorLocations:!wantImage}))},
-    ...(img?[img]:[])
+    {type:'text',text:JSON.stringify(summarizeTelemetry(res.telemetry,{compactStep:args?.verbose!==true}))}
    ]
   };
  },

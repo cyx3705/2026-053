@@ -22,6 +22,7 @@ export interface CityAdvancePlan {
  pressure:number;
  duration:number;
  untilTarget?:boolean;
+ guaranteed?:boolean;
  sectorMetres:number;
  frontDistanceKm:number;
  maxFrontDistanceKm:number;
@@ -32,6 +33,7 @@ export function cityPressureOrder(plan:CityAdvancePlan){
   kind:'pressure' as const,actor:plan.actor,side:plan.side,point:plan.point,target:plan.target,
   pressure:plan.pressure,duration:plan.duration,
   ...(plan.untilTarget?{untilTarget:true}:{}),
+  ...(plan.guaranteed?{guaranteed:true}:{}),
   sectorMetres:plan.sectorMetres,
   cityPush:true as const,
   caption:`向${plan.city.zhName||plan.city.name}周围施压推进`
@@ -70,7 +72,7 @@ export interface DirectorController {
  rewindTo(time:number,config:FrameConfig):Promise<BattleTelemetry>;
  trimCurrentReplay?(time:number,config:FrameConfig):Promise<BattleTelemetry|null>;
  issueOrders(orders:BattleOrderEntry[],config:FrameConfig):Promise<{telemetry:BattleTelemetry;resolvedCount:number}>;
- planCityAdvance?(input:{city:string;pickedWorld?:Point;side?:'red'|'blue';duration?:number;pressure?:number;maxDistanceKm?:number}):Promise<CityAdvancePlan>;
+ planCityAdvance?(input:{city:string;pickedWorld?:Point;side?:'red'|'blue';duration?:number;pressure?:number;maxDistanceKm?:number;allowDistant?:boolean;guaranteed?:boolean;untilTarget?:boolean}):Promise<CityAdvancePlan>;
  planPincer?(input:{point:Point;side?:'red'|'blue';pressure?:number;duration?:number}):Promise<{side:'red'|'blue';actor:string;target:Point;pressure:number;duration:number;items:Array<{point:Point;target:Point;startOffset:number;duration:number;pressure:number}>}>;
  applyDynamics(dynamics:NonNullable<DirectorAdvance['dynamics']>):Promise<BattleTelemetry>;
  writeSituation(entry:BattleSituationEntry|BattleSituationEntry[],config?:FrameConfig):Promise<BattleTelemetry>;

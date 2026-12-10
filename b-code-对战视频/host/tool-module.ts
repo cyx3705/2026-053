@@ -10,14 +10,12 @@ const groups={...battleToolGroups,narrative:'画面与叙事',music:'音乐'};
 const schemas=[...battleDiplomacyTools,...battleDirectingTools];
 const {orders,timeline}=battleMcpCommands;
 const markerTools=new Set<string>(schemas.filter(schema=>'mapMarker' in schema.inputSchema.properties).map(schema=>schema.name));
-markerTools.add(orders); // Nested events also accept mapMarker.
-const markerNote='外交操作自动使用对应国家首都。自定义标识可在 mapMarker 填 country，宣战或流亡可用 targetCountry 指定目的国。完整参数见 nomos_write_situation。';
+const markerNote='外交操作自动使用对应国家首都。自定义标识可在 mapMarker 填 country，宣战或流亡可用 targetCountry 指定目的国。';
 function notesFor(names:readonly string[]){
  const notes:string[]=[];
- if(names.some(name=>name!=='nomos_write_situation'&&markerTools.has(name)))notes.push(markerNote);
+ if(names.some(name=>markerTools.has(name)))notes.push(markerNote);
  if(names.some(name=>name==='nomos_start_battle'||name==='nomos_resume_battle'))notes.push(isolatedBattleNote);
- if(names.includes(orders))notes.push('同一轮合批下令、写字幕和配乐，共用一个撤销点。建议每轮 2–3 条字幕，默认相隔 0.5 秒、各显示 5 秒。单条新字幕默认推进 2.5 秒。只移动时间请用 nomos_step_or_seek。');
- if(names.includes('nomos_write_situation'))notes.push('单独补写事件或为本轮返回的 siegeEvents 围困事件补写说明（传 id 与 title/text 即可，位置和时刻由程序自动保留），全部事件均渲染图上标志与标题（解释小字可选）。图上标识可用 mapMarker.country 指定当事国，targetCountry 指定被宣战国或流亡目的国。');
+ if(names.includes(orders))notes.push('极简进攻工具：传入 attacks:[{city, title, ...}] 即可持续朝目标城市施压直至攻占，战报自动锚定于该城市。每轮仅返回纯文本 JSON（含近前线小城与远方大城的最新 km 距离，不返回截图）。只移动时间请用 nomos_step_or_seek。');
  if(names.includes(battleMcpCommands.finish))notes.push('可处理全局停战、带割地的改盟、单独媾和及投降草案。确认时可附图上标识，终局和约可用 continueAfter 转为阶段条约。');
  if(names.some(name=>name===battleMcpCommands.provinces||name===battleMcpCommands.counties||name===battleMcpCommands.cut))notes.push('预览只给实际绘制的标签发回对应坐标。临时代号仅与图像回执的 view 和当前草案版本配合使用。');
  if(names.includes('nomos_split_country'))notes.push('regions 可传 {point, level}（EPSG:3857 米）、区划名称或 country:ISO3。');
@@ -30,7 +28,7 @@ const aiActions:Record<string,[keyof typeof groups,string]>={
  nomos_start_battle:['scene','创建宿主战局'],
  nomos_resume_battle:['scene','恢复宿主战局'],
  nomos_get_script:['scene','读取或保存当前剧本'],
- [orders]:['orders','批量下令与推进'],
+ [orders]:['orders','向城市发起进攻'],
  [timeline]:['playback','推进到指定时间或下一事件'],
  nomos_undo_round:['playback','撤销上一轮'],
  nomos_direct_annex:['diplomacy','立即吞并国家'],
@@ -40,7 +38,6 @@ const aiActions:Record<string,[keyof typeof groups,string]>={
  nomos_settlement_status:['draft','查询仲裁草案与候选地块'],
  nomos_continue_battle:['draft','将停战转为阶段条约并继续'],
  nomos_write_chronicle:['narrative','写入大事记'],
- nomos_write_situation:['narrative','写入战况字幕'],
  nomos_set_country_color:['narrative','设置国家版图颜色'],
  nomos_list_bgm:['music','浏览配乐曲库'],
  nomos_listen_bgm:['music','试听配乐'],
@@ -50,7 +47,7 @@ const aiActions:Record<string,[keyof typeof groups,string]>={
 const compactTools=new Set<string>([orders,battleMcpCommands.provinces,battleMcpCommands.faction,battleMcpCommands.finish,
  'nomos_direct_annex','nomos_split_country','nomos_set_capital','nomos_merge_countries','nomos_write_chronicle','nomos_set_country_color',
  'nomos_list_countries','nomos_list_bgm','nomos_listen_bgm','nomos_get_script','nomos_settlement_status']);
-const telemetry:ToolSchema={type:'object',properties:{t:{type:'number',description:'当前战局秒数'},red:{type:'number'},blue:{type:'number'}}};
+const telemetry:ToolSchema={type:'object',properties:{t:{type:'number',description:'当前战局秒数'},red:{type:'number'},blue:{type:'number'},cities:{type:'array',description:'按距前线分级返回的城市与距离(km)'}}};
 const settlement:ToolSchema={type:'object',description:'当前草案、选择或确认结果，内容随操作和仲裁阶段变化。'};
 const receipt:ToolSchema={type:'object',properties:{ok:{type:'boolean'},id:{type:'string'},t:{type:'number'},rev:{type:'integer'}}};
 const political:ToolSchema={type:'object',properties:{...receipt.properties as object,dur:{type:'number'},factions:{type:'object'},transition:{type:['object','null']}}};
@@ -64,7 +61,7 @@ const outputs:Record<string,ToolSchema>={
  [battleMcpCommands.provinces]:settlement,[battleMcpCommands.counties]:settlement,
  [battleMcpCommands.cut]:settlement,[battleMcpCommands.faction]:settlement,nomos_settlement_status:settlement,
  nomos_write_chronicle:receipt,nomos_set_country_color:receipt,
- [orders]:{type:'object',properties:{...telemetry.properties as object,anchors:{type:'object'},encircle:{type:'object'},active:{type:'array'},rev:{type:'integer'}}},
+ [orders]:{type:'object',properties:{...telemetry.properties as object,captured:{type:'array'},active:{type:'array'},done:{type:'array'},rev:{type:'integer'}}},
  nomos_list_countries:page('countries'),nomos_list_bgm:page('tracks'),
  [battleMcpCommands.peace]:settlement,nomos_direct_annex:political,nomos_split_country:political,nomos_set_capital:political,nomos_merge_countries:political,nomos_continue_battle:{type:'object',properties:{transition:{type:['object','null']},telemetry}},
  nomos_get_script:{type:['string','object'],description:'剧本文本，或按参数选择的摘要、保存信息。'},

@@ -335,6 +335,7 @@ export interface BattleOrderEntry {
  pressureGroundMetresPerSecond?:number;
  duration?:number;
  untilTarget?:boolean;
+ guaranteed?:boolean;
  caption?:string;
 }
 
@@ -692,6 +693,9 @@ export interface BattleCityTelemetry {
  id?:string;
  zhName?:string;
  capital?:boolean;
+ provincial?:boolean;
+ minor?:boolean;
+ pop?:number;
  owner:string;
  homeSide?:'red'|'blue'|'neutral';
  inView:boolean;
@@ -870,6 +874,7 @@ export function formatOrderStatement(o:BattleOrderEntry):string{
   if(o.pressure!==undefined)parts.push(`pressure=${clampNum(o.pressure,0,100,50)}`);
   if(o.kind==='pressure'&&o.cityPush)parts.push('cityPush=1');
   if(o.untilTarget)parts.push('untilTarget=1');
+  if(o.guaranteed)parts.push('guaranteed=1');
   if(o.id)parts.push(`id=${JSON.stringify(o.id)}`);
  }else if((o.kind==='attack'||o.kind==='defend')&&o.from&&o.to){
   parts.push(`from=${fmtPt(o.from)}`,`to=${fmtPt(o.to)}`);
@@ -1028,7 +1033,7 @@ const scriptFieldRules:Record<string,ScriptFieldRules>={
  // Accept the legacy duration field when reading old text scripts.
  situation:{id:isText,title:isText,text:isText,duration:positive,marker:isMarkerKind,point:isPoint,to:isPoint,side:eventSide,countries:isTextList,order:isText,scale:positive,angle:Number.isFinite,curvature:inRange(-1.5,1.5)},
  camera:{mode:oneOf('auto','overview','focus','theater'),center:isPoint,scale:positive},
- pressure:{...pointOrderFields,id:isText,target:isPoint,cityPush:value=>value===1,untilTarget:value=>value===1,orders:isPressureBatch},
+ pressure:{...pointOrderFields,id:isText,target:isPoint,cityPush:value=>value===1,untilTarget:value=>value===1,guaranteed:value=>value===1,orders:isPressureBatch},
  encircle:{...pointOrderFields,id:isText,target:isPoint,untilTarget:value=>value===1},
  attack:{...vectorOrderFields,from:isPoint,to:isPoint},
  defend:{...vectorOrderFields,from:isPoint,to:isPoint},
@@ -1391,6 +1396,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
     pressure:Number.isFinite(kv.pressure)?clampNum(kv.pressure,0,100,op==='encircle'?75:50):(op==='encircle'?75:50),
     ...(op==='pressure'&&kv.cityPush===1?{cityPush:true}:{}),
     ...(kv.untilTarget===1?{untilTarget:true}:{}),
+    ...(kv.guaranteed===1?{guaranteed:true}:{}),
     ...(Number.isFinite(kv.duration)?{duration:Number(kv.duration)}:{}),
     ...(Number.isFinite(kv.sector)?{sectorMetres:Number(kv.sector)}:{}),
     ...(kv.caption?{caption:String(kv.caption)}:{})

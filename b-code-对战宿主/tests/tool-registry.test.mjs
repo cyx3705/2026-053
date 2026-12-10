@@ -46,6 +46,9 @@ test('MCP-011 lists one battle module entry and expands and routes its operation
  assert.deepEqual(listed.groups,module.groups);
  assert.deepEqual(listed.operations.map(item=>item.operation).sort(),operations.map(item=>item.name).sort());
  assert.ok(listed.operations.every(item=>!('inputSchema' in item)));
+ assert.equal(listed.operations.some(item=>item.operation==='nomos_write_situation'),false);
+ assert.equal(listed.operations.some(item=>item.operation==='nomos_issue_commands'),false);
+ assert.equal(listed.operations.some(item=>item.operation==='nomos_attack_city'),true);
  const music=body(await battle({action:'list',group:'music'})).operations;
  assert.equal(music.length,3);
  assert.ok(music.every(item=>item.group==='music'));
@@ -66,13 +69,13 @@ test('MCP-011 lists one battle module entry and expands and routes its operation
  }
  assert.equal((await battle({action:'call',operation,arguments:[]})).result.isError,true);
  // A grouped mutation must pass through the same live-session dispatch as the old entry.
- const receipt={content:[{type:'text',text:'{}'},{type:'image',data:'AA==',mimeType:'image/png'}]};
+ const receipt={content:[{type:'text',text:'{}'}]};
  surface.live.tool=async(name,args)=>{
-  assert.equal(name,'nomos_issue_commands');
-  assert.deepEqual(args,{expectedRevision:7});
+  assert.equal(name,'nomos_attack_city');
+  assert.deepEqual(args,{expectedRevision:7,attacks:[{city:'Graz',title:'进攻格拉茨'}]});
   return receipt;
  };
- assert.deepEqual((await battle({action:'call',operation:'nomos_issue_commands',arguments:{expectedRevision:7}})).result,receipt);
+ assert.deepEqual((await battle({action:'call',operation:'nomos_attack_city',arguments:{expectedRevision:7,attacks:[{city:'Graz',title:'进攻格拉茨'}]}})).result,receipt);
 });
 
 test('MAP-DIPLOMACY-002 exposes coalition changes and country peace to both map and AI',()=>{

@@ -13,7 +13,8 @@ type Camera=BattleTelemetry['camera'];
 const political=new Map([['faction',battleMcpCommands.faction],['peace',battleMcpCommands.peace],['provinces',battleMcpCommands.provinces],['counties',battleMcpCommands.counties],['cut',battleMcpCommands.cut],['finish_settlement',battleMcpCommands.finish]]);
 const replacement=new Set(['nomos_start_battle','nomos_resume_battle']);
 const rounds=new Set<string>([battleMcpCommands.orders,battleMcpCommands.timeline]);
-const sceneTools=new Set([...replacement,...rounds,...political.values(),'nomos_direct_annex','nomos_split_country','nomos_set_capital','nomos_merge_countries','nomos_arbitrate','nomos_continue_battle','nomos_set_bgm','nomos_write_situation','nomos_write_chronicle','nomos_set_country_color','nomos_undo_round']);
+const simulationTextOnly=new Set<string>([...replacement,...rounds]);
+const sceneTools=new Set([...replacement,...rounds,...political.values(),'nomos_direct_annex','nomos_split_country','nomos_set_capital','nomos_merge_countries','nomos_arbitrate','nomos_continue_battle','nomos_set_bgm','nomos_write_chronicle','nomos_set_country_color','nomos_undo_round']);
 const politicalTools=new Set([...political.values(),'nomos_direct_annex','nomos_split_country','nomos_set_capital','nomos_merge_countries','nomos_arbitrate','nomos_continue_battle']);
 
 export class LiveSession {
@@ -243,7 +244,7 @@ export class LiveSession {
     }
     const textOnlyDefault=original.ok===true||name==='nomos_write_chronicle'||name==='nomos_set_country_color'||
      name===battleMcpCommands.finish||name===battleMcpCommands.faction&&args.action==='status';
-    const wantAutoImage=textOnlyDefault?args.includeImage===true:args.includeImage!==false;
+    const wantAutoImage=!simulationTextOnly.has(name)&&(textOnlyDefault?args.includeImage===true:args.includeImage!==false);
     const opening=name==='nomos_start_battle';
     const humanEdits=this.edits.length?(args.verbose===true?this.edits:{count:this.edits.length,latestTime:this.edits.at(-1)!.time}):undefined;
     const shortReceipt=name===battleMcpCommands.orders||original.ok===true;

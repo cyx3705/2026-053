@@ -292,21 +292,33 @@ class FrontModel{
    const c=drives[j],rad=c.headingDegrees*Math.PI/180,ca=Math.cos(rad),sa=Math.sin(rad);
    this.driveCos[j]=ca;this.driveSin[j]=sa;this.driveActor[j]=redSet.has(c.actor)?1:-1;this.driveDefend[j]=c.kind==='defend'?1:0;
    this.driveOriginIdx[j]=-1;
-   if(this.driveDefend[j]||!c.lengthMetres)continue;
-   const fx=Math.round((c.x-b[0])/sx),fy=Math.round((b[3]-c.y)/sy);
+   if(this.driveDefend[j])continue;
+   const isCityTarget=Boolean(c.cityPush&&c.targetX!==undefined&&c.targetY!==undefined);
+   if(!c.lengthMetres&&!isCityTarget)continue;
+   const ox=isCityTarget&&c.launchX!==undefined?c.launchX:c.x;
+   const oy=isCityTarget&&c.launchY!==undefined?c.launchY:c.y;
+   const fx=Math.round((ox-b[0])/sx),fy=Math.round((b[3]-oy)/sy);
    if(fx<0||fx>=w||fy<0||fy>=h)continue;
    const fi=fy*w+fx;if(!this.domain[fi])continue;
    this.driveOriginIdx[j]=fi;
-   const totalWorld=c.lengthMetres*metric,steps=Math.ceil(totalWorld/stepWorld);
+   let totalWorld=c.lengthMetres*metric,rayCa=ca,raySa=sa;
+   if(isCityTarget){
+    const dtx=c.targetX!-ox,dty=c.targetY!-oy,distTarget=Math.hypot(dtx,dty);
+    if(distTarget<=stepWorld)continue;
+    totalWorld=distTarget;
+    rayCa=dtx/distTarget;
+    raySa=dty/distTarget;
+   }
+   const steps=Math.ceil(totalWorld/stepWorld);
    const crossSpeed=Math.max(2500,c.pressureGroundMetresPerSecond||4000)*metric*.65;
    let crossedSea=false,seaStartDist=0,lastIdx=-1;
    const ray:{idx:number;gx:number;gy:number;time:number}[]=[];
    for(let s=1;s<=steps;s++){
-    const dist=Math.min(totalWorld,s*stepWorld),px=c.x+ca*dist,py=c.y+sa*dist;
+    const dist=Math.min(totalWorld,s*stepWorld),px=ox+rayCa*dist,py=oy+raySa*dist;
     const gx=Math.round((px-b[0])/sx),gy=Math.round((b[3]-py)/sy);
     if(gx<0||gx>=w||gy<0||gy>=h)break;
     const idx=gy*w+gx;if(idx===lastIdx)continue;lastIdx=idx;
-    if(!this.domain[idx]){if(!crossedSea){crossedSea=true;seaStartDist=dist;}continue;}
+    if(!this.domain[idx]||this.sea?.[idx]){if(!crossedSea){crossedSea=true;seaStartDist=dist;}continue;}
     if(crossedSea)ray.push({idx,gx,gy,time:c.start+(dist-seaStartDist)/crossSpeed});
    }
    if(ray.length){this.driveSeaRays[j]=ray;this.hasAmphibious=true;}
@@ -362,33 +374,57 @@ class FrontModel{
   const w=this.w,h=this.h,metric=this.data.metric,b0=this.data.bounds[0],b3=this.data.bounds[3];
   const sx=this.dx*metric,sy=this.dy*metric,dom=this.domain;
   const R=Math.max(this.cell*3,c.sectorMetres),outerStart=R*0.78,outerEnd=R*1.32,pad=outerEnd*metric;
+  const hasLaunch=c.launchX!==undefined&&c.launchY!==undefined;
+  const lx=hasLaunch?c.launchX!:c.x,ly=hasLaunch?c.launchY!:c.y;
+  const segDx=(c.x-lx)/metric,segDy=(c.y-ly)/metric,segLen=Math.hypot(segDx,segDy);
+  const useCorridor=hasLaunch&&segLen>this.cell*1.2;
+  const segUx=useCorridor?segDx/segLen:Math.cos(c.headingDegrees*Math.PI/180);
+  const segUy=useCorridor?segDy/segLen:Math.sin(c.headingDegrees*Math.PI/180);
+  const corridorR=Math.max(this.cell*4.2,Math.min(115000,c.sectorMetres));
+  const corridorInner=corridorR*0.72,corridorOuter=corridorR*1.45,corridorPad=corridorOuter*metric;
   const mainRad=c.headingDegrees*Math.PI/180,mainCos=Math.cos(mainRad),mainSin=Math.sin(mainRad);
   const coreR=Math.max(this.cell*2.2,Math.min(18000,R*0.16));
-  const gx0=Math.max(0,Math.floor((c.x-pad-b0)/sx)),gx1=Math.min(w-1,Math.ceil((c.x+pad-b0)/sx));
-  const gy0=Math.max(0,Math.floor((b3-(c.y+pad))/sy)),gy1=Math.min(h-1,Math.ceil((b3-(c.y-pad))/sy));
+  const boxPad=useCorridor?Math.max(pad,corridorPad):pad;
+  const gx0=Math.max(0,Math.floor((Math.min(c.x,lx)-boxPad-b0)/sx)),gx1=Math.min(w-1,Math.ceil((Math.max(c.x,lx)+boxPad-b0)/sx));
+  const gy0=Math.max(0,Math.floor((b3-(Math.max(c.y,ly)+boxPad))/sy)),gy1=Math.min(h-1,Math.ceil((b3-(Math.min(c.y,ly)-boxPad))/sy));
   const sectors=Array.from({length:8},()=>new Float32Array(this.n));
   const used=new Uint8Array(8);
   const radialSpan=Math.max(this.cell*2,outerEnd-outerStart);
+  const corridorSpan=Math.max(this.cell*2,corridorOuter-corridorInner);
   for(let gy=gy0;gy<=gy1;gy++){
-   const row=gy*w,wy=b3-gy*sy,dyToCity=(c.y-wy)/metric;
+   const row=gy*w,wy=b3-gy*sy,wx0=b0,dyToCity=(c.y-wy)/metric,dyFromLaunch=(wy-ly)/metric;
    for(let gx=gx0;gx<=gx1;gx++){
     const i=row+gx;
     if(!dom[i])continue;
-    const dxToCity=(c.x-(b0+gx*sx))/metric;
+    const wx=wx0+gx*sx;
+    const dxToCity=(c.x-wx)/metric;
     const dist=Math.hypot(dxToCity,dyToCity);
-    if(dist>outerEnd)continue;
-    const radial=1-smooth((dist-outerStart)/radialSpan);
-    if(radial<1e-4)continue;
+    const radial=dist<=outerEnd?1-smooth((dist-outerStart)/radialSpan):0;
+    let corridorW=0;
+    if(useCorridor){
+     const relX=(wx-lx)/metric,relY=dyFromLaunch;
+     const along=relX*segUx+relY*segUy;
+     const clampedAlong=Math.max(0,Math.min(segLen,along));
+     const perp=Math.hypot(relX-clampedAlong*segUx,relY-clampedAlong*segUy);
+     if(perp<=corridorOuter){
+      corridorW=(1-smooth((perp-corridorInner)/corridorSpan))*(along<0?1-smooth((-along)/(corridorOuter*0.65)):1);
+     }
+    }
+    const wCell=Math.max(radial,corridorW);
+    if(wCell<1e-4)continue;
     const coreBlend=Math.exp(-dist/coreR);
-    const vx=dxToCity+coreR*coreBlend*mainCos,vy=dyToCity+coreR*coreBlend*mainSin;
+    const rvx=dxToCity+coreR*coreBlend*mainCos,rvy=dyToCity+coreR*coreBlend*mainSin;
+    const rLen=Math.hypot(rvx,rvy);
+    const rux=rLen>1e-6?rvx/rLen:mainCos,ruy=rLen>1e-6?rvy/rLen:mainSin;
+    const vx=rux*radial+segUx*corridorW,vy=ruy*radial+segUy*corridorW;
     const vLen=Math.hypot(vx,vy);
-    const ux=vLen>1e-6?vx/vLen:mainCos,uy=vLen>1e-6?vy/vLen:mainSin;
+    const ux=vLen>1e-6?vx/vLen:segUx,uy=vLen>1e-6?vy/vLen:segUy;
     let ang=Math.atan2(uy,ux);
     if(ang<0)ang+=Math.PI*2;
     const pos=ang/(Math.PI/4),base=Math.floor(pos),s0=base&7,s1=(s0+1)&7,frac=pos-base;
-    const w0=radial*(1-frac),w1=radial*frac;
-    if(w0>=1e-4){sectors[s0][i]=w0;used[s0]=1;}
-    if(w1>=1e-4){sectors[s1][i]=w1;used[s1]=1;}
+    const w0=wCell*(1-frac),w1=wCell*frac;
+    if(w0>=1e-4){sectors[s0][i]=Math.max(sectors[s0][i],w0);used[s0]=1;}
+    if(w1>=1e-4){sectors[s1][i]=Math.max(sectors[s1][i],w1);used[s1]=1;}
    }
   }
   const out:{cos:number;sin:number;spatial:Float32Array}[]=[];
@@ -810,11 +846,22 @@ class FrontModel{
   const dDefend=this.driveDefend,attIdx=this.driveAttackIdx,defIdx=this.driveDefendIdx;
   for(let j=0;j<dlen;j++){
    const c=drives[j],z=t-c.start;
-   if(c.untilTarget&&z>0&&Number.isNaN(this.driveCompletedAt[j])&&this.isTargetCaptured(c.targetX??c.x,c.targetY??c.y,this.driveActor[j])){
-    this.driveCompletedAt[j]=t;
-    const parentEnd=t+c.rampSeconds;
-    for(const cd of this.counterDrives){
-     if(cd.seedIdx===900000+j)cd.drive.duration=Math.min(cd.drive.duration,Math.max(0,parentEnd-cd.drive.start));
+   if(c.untilTarget&&z>0&&Number.isNaN(this.driveCompletedAt[j])){
+    let superseded=false;
+    if(c.cityPush&&c.targetX!==undefined&&c.targetY!==undefined){
+     for(let k=j+1;k<dlen;k++){
+      const nc=drives[k];
+      if(!nc.cityPush||nc.targetX===undefined||nc.targetY===undefined)continue;
+      if(this.driveActor[k]!==this.driveActor[j]||t<nc.start||t>=nc.start+nc.duration)continue;
+      if(Math.hypot(nc.targetX-c.targetX,nc.targetY-c.targetY)<6000){superseded=true;break;}
+     }
+    }
+    if(superseded||this.isTargetCaptured(c.targetX??c.x,c.targetY??c.y,this.driveActor[j])){
+     this.driveCompletedAt[j]=t;
+     const parentEnd=t+c.rampSeconds;
+     for(const cd of this.counterDrives){
+      if(cd.seedIdx===900000+j)cd.drive.duration=Math.min(cd.drive.duration,Math.max(0,parentEnd-cd.drive.start));
+     }
     }
    }
    const effDur=c.untilTarget&&!Number.isNaN(this.driveCompletedAt[j])?Math.min(c.duration,(this.driveCompletedAt[j]-c.start)+c.rampSeconds):c.duration;
@@ -832,7 +879,7 @@ class FrontModel{
     const secs=this.citySpatial[j];
     if(secs){
      for(const sec of secs){
-      localDrives.push({actor:this.driveActor[j],cos:sec.cos,sin:sec.sin,spatial:sec.spatial,w:weights[j],pressureResistance:true});
+      localDrives.push({actor:this.driveActor[j],cos:sec.cos,sin:sec.sin,spatial:sec.spatial,w:weights[j],pressureResistance:!drive.guaranteed});
      }
     }
     continue;
@@ -981,8 +1028,9 @@ class FrontModel{
   for(let j=0;j<dlen;j++){
    const ray=rays[j];if(!ray)continue;
    const c=drives[j];if(t<c.start||t>=c.start+c.duration)continue;
+   if(c.untilTarget&&!Number.isNaN(this.driveCompletedAt[j]))continue;
    const actorSign=dActor[j],fi=dOrigin[j];
-   if(p[fi]*actorSign>=0)continue;
+   if(!c.cityPush&&p[fi]*actorSign>=0)continue;
    for(let r=0;r<ray.length;r++){
     const step=ray[r],idx=step.idx;
     if(p[idx]*actorSign>0){

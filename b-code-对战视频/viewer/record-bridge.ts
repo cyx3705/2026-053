@@ -33,13 +33,16 @@ import {
   type TransitionVisualPolys,
 } from './battle-compiler-runtime.js';
 import { INTRO_DURATION, OUTRO_DURATION, fitBoundsCamera, followCamera, sceneDomainBounds, computeIntroCamera, computeIntroGlobePose, computeOutroCamera, computeIntroVisuals, drawIntroHUD, pointInSceneDomain, type IntroGlobePose } from './record-intro.js';
+import { formatBattleClockDate, frontlineDaysPerSecond } from './hud-clock.js';
 import {createSettledHud,hudGroundScale} from '../../../2026-052-NomosCore/b-code-图引擎/src/map-hud.js';
 import { planCityAdvancePressure, planSinglePointPincer, resolveTargetCity } from './battle-orders.js';
 import { EventCameraTimeline } from './event-camera.js';
 import { declarationOutline } from './declaration-camera.js';
 import { approachBattleSubject, battlefieldTransitionMargin, fitBattleCoverage, keepBattleCoverage, resolveOpeningBounds, situationCameraWeight } from './battle-camera.js';
 import { NomosMapFractalView } from '../../../2026-052-NomosCore/b-code-图引擎/src/fractal.js';
-import { cropGlobeFrame, GlobeCamera, SolarGaze, RAD } from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
+import {apiFetch} from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js';
+import {params as queryParams} from '../../../2026-052-NomosCore/b-code-图引擎/src/dom.js';
+import {cropGlobeFrame, GlobeCamera, mercatorToLonLat, SolarGaze, RAD} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
 import { battleFrontCoveragePoints, battleSituationCoveragePoints, buildFrontlineSurfaceContext, captureEventPoses, collectWorldCities, disposeEventSurface, resolveSituationBoxStyle, restoreEventPoses } from './situation-hud.js';
 import { computeChronicleCountryOverrides, computeCountryColorPalette, drawBattleMapEvents, disposeMarkerLabelSurface } from './map-markers.js';
 import type { Bounds, Camera, Drive, GridModel, MapState, ScenarioSituation } from '../contracts/battle-types.js';
@@ -222,7 +225,29 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
         }
         return frontline.epochPlans[clock.epochIndex]?.situationBounds;
       } : undefined,
-      worldCities: view.cities ? collectWorldCities(cities, frontline.scene) : undefined,
+      worldCities: (() => {
+        const base = collectWorldCities(cities, frontline.scene);
+        if (!view.cities) return undefined;
+        const minorPool = [
+          ...(Array.isArray(cities.minorData) ? cities.minorData : []),
+          ...(directorMinorCache?.cities ?? []),
+        ];
+        if (!minorPool.length || !allEvents.length) return base;
+        const extra = [...base];
+        const seen = new Set(base.map(c => `${Math.round(c.x / 500)}:${Math.round(c.y / 500)}:${c.name || ''}`));
+        for (const ev of allEvents) {
+          if (!ev?.point) continue;
+          for (const c of minorPool) {
+            if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) continue;
+            if (Math.hypot(c.x - ev.point[0], c.y - ev.point[1]) > 80000) continue;
+            const k = `${Math.round(c.x / 500)}:${Math.round(c.y / 500)}:${String(c.name || '')}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            extra.push({ x: c.x, y: c.y, ...(c.name ? { name: String(c.name) } : {}), minor: true });
+          }
+        }
+        return extra;
+      })(),
       boxStyle: resolveSituationBoxStyle(view),
     };
   }
@@ -569,17 +594,23 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     const rawIntroTitle = frontline.scene?.title || '';
     const introSubtitle = introPeacetime && rawIntroTitle === '战前态势' ? '' : rawIntroTitle;
     if (!(state as any).hideCornerHud) {
+      const clockLabel = formatBattleClockDate(
+        recState.regionYear ?? state.regionYear,
+        videoTime,
+        frontlineDaysPerSecond(frontline),
+        recState.calendarDate ?? state.calendarDate
+      );
       if (introTime >= INTRO_DURATION) {
-        paintSettledHud(rw,rh,rcam,videoTime,groundScale);
+        paintSettledHud(rw,rh,rcam,videoTime,groundScale,clockLabel);
         rctx.drawImage(settledHud,0,0);
       } else if (renderMode) {
         if (!exportHud || exportHud.width !== rw || exportHud.height !== rh) exportHud=new OffscreenCanvas(rw,rh);
         const hud=exportHud.getContext('2d')!;
         hud.clearRect(0,0,rw,rh);
-        drawIntroHUD(hud,rcam,rw,rh,introTime,videoTime,introSubtitle,groundScale);
+        drawIntroHUD(hud,rcam,rw,rh,introTime,videoTime,introSubtitle,groundScale,clockLabel);
         rctx.drawImage(exportHud,0,0);
       } else {
-        drawIntroHUD(rctx,rcam,rw,rh,introTime,videoTime,introSubtitle,groundScale);
+        drawIntroHUD(rctx,rcam,rw,rh,introTime,videoTime,introSubtitle,groundScale,clockLabel);
       }
     }
     if (opts?.telemetry) drawDiagnosticOverlay(rctx, opts.telemetry);
@@ -814,7 +845,40 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     }
   }
 
-  const telemetryCities = () => cities.minorData?.length ? [...(cities.data?.cities || []), ...cities.minorData] : (cities.data?.cities || []);
+  let directorMinorCache: { key: string; cities: any[] } | null = null;
+  async function ensureDirectorMinorCities() {
+    const b = frontline.modelData?.bounds ?? frontline.scene?.bounds;
+    if (!b || b.length < 4) return;
+    const histYear = typeof cities.historicalYear === 'number' && cities.historicalYear < 2000 ? cities.historicalYear : null;
+    if (histYear !== null && (cities.minorCount ?? 0) <= 0) return;
+    const key = `${histYear ?? 'modern'}:${Math.round(b[0] / 50000)}:${Math.round(b[1] / 50000)}:${Math.round(b[2] / 50000)}:${Math.round(b[3] / 50000)}`;
+    if (directorMinorCache?.key === key) return;
+    const cx = (b[0] + b[2]) * 0.5, cy = (b[1] + b[3]) * 0.5;
+    const { lon, lat } = mercatorToLonLat(cx, cy);
+    const radius = Math.max(0.05, Math.min(0.45, Math.hypot(b[2] - b[0], b[3] - b[1]) / (2 * 6378137) * 0.72));
+    const q = queryParams({
+      kind: 'cities',
+      minor: 1,
+      ...(histYear !== null ? { year: histYear } : {}),
+      lon,
+      lat,
+      radius,
+      scale: 150,
+      quality: 1.5,
+      limit: 2000,
+    });
+    const res = await apiFetch('/_engine/vectors/window?' + q).catch(() => null);
+    if (!res?.ok) return;
+    const payload = await res.json().catch(() => null);
+    const rows = Array.isArray(payload?.cities) ? payload.cities.map((c: any) => ({ ...c, minor: true })) : [];
+    directorMinorCache = { key, cities: rows };
+  }
+
+  const telemetryCities = () => [
+    ...(cities.data?.cities || []),
+    ...(cities.minorData || []),
+    ...(directorMinorCache?.cities || []),
+  ];
 
   async function renderSurfaceFrame(time: number, c: FrameConfig, camOverride?: Camera, arbMarks?: BattleArbitrationMark[], renderOpts?: { outroTime?: number; fineGpu?: boolean }): Promise<BattleTelemetry | undefined> {
     const renderCam = camOverride || camera;
@@ -830,7 +894,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     const isGlobe = deps.isGlobeActive();
     if (c.overlay) {
       syncDynamicCapitals(cities, frontline, combatLayer.data, time);
-      telemetry = collectBattleTelemetry(frontline, renderCam, c.width, c.height, telemetryCities(), combatLayer.data?.aliases || {}, isGlobe ? globe : null);
+      telemetry = collectBattleTelemetry(frontline, renderCam, c.width, c.height, telemetryCities(), combatLayer.data?.aliases || {}, isGlobe ? globe : null, { skipAnchors: true });
       if (arbMarks?.length) {
         const gf = isGlobe ? globe.frame(c.width, c.height, state.globeLighting || 'studio', state.sunLon ?? 22) : null;
         const placed: {x:number;y:number}[]=[];
@@ -858,21 +922,18 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     return telemetry;
   }
 
-  function directorTelemetry(c: FrameConfig, cam = camera) {
+  async function directorTelemetry(c: FrameConfig, cam = camera) {
     syncDynamicCapitals(cities, frontline, combatLayer.data, frontline.time);
-    return collectBattleTelemetry(frontline, cam, c.width, c.height, telemetryCities(), combatLayer.data?.aliases || {}, deps.isGlobeActive() ? globe : null);
+    await ensureDirectorMinorCities();
+    return collectBattleTelemetry(frontline, cam, c.width, c.height, telemetryCities(), combatLayer.data?.aliases || {}, deps.isGlobeActive() ? globe : null, { skipAnchors: !c.overlay });
   }
 
   async function directorKeyframe(time: number, c: FrameConfig, cam = camera) {
     if(c.renderSurface===false){
       syncFrameCamera(cam);
-      if(renderMode&&state.cities){
-        const frame=deps.isGlobeActive()?globe.frame(c.width,c.height,state.globeLighting,state.sunLon):null;
-        await cities.prepareMinorFrame(cam,state,frame,true).catch(()=>{});
-      }
       return directorTelemetry(c,cam);
     }
-    return await renderSurfaceFrame(time, c, cam) || directorTelemetry(c, cam);
+    return await renderSurfaceFrame(time, c, cam) || await directorTelemetry(c, cam);
   }
 
   function applyDirectorDynamics(dynamics:NonNullable<DirectorAdvance['dynamics']>) {
@@ -1059,30 +1120,30 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     if(step.live && emit && target>frontline.time){
       const start=frontline.time;
       const checkCities=step.stopOnCityCapture && target-start>5;
-      const owners=checkCities?new Map(directorTelemetry(c).cities.map(city=>[city.name,city.owner])):null;
-      for(let tick=1;;tick++){
-        time=Math.min(target,start+tick*.5);
-        nextCam=await seekDirector(time,c);
-        await maybeExpandActiveGrid();
-        if(time>=target)break;
-        const needCities=owners&&tick%10===0;
-        const citiesAtTick=needCities?directorTelemetry(c,nextCam).cities:undefined;
-        const frame=battleTelemetryCamera(nextCam,c.width,c.height,deps.isGlobeActive());
-        // Political edits are serialized between rounds. Only the first tick needs their history.
-        if(await emit(time,frame,sharedMap(tick===1)))break;
-        if(owners&&citiesAtTick?.some(city=>owners.has(city.name)&&owners.get(city.name)!==city.owner))break;
-        if(untilTargets&&tick%4===0&&await anyTargetCaptured())break;
-      }
-    }else if((untilTargets||step.stopOnCityCapture||isCombatGridCropped(frontline.modelData?.bounds,frontline.scene?.political?.overviewBounds))&&target-frontline.time>2){
-      const initialOwners=step.stopOnCityCapture&&target-frontline.time>5
-        ?new Map(directorTelemetry(c).cities.map(city=>[city.name,city.owner])):null;
-      const chunkSec=untilTargets?2:initialOwners?5:2;
-      let cursor=frontline.time;
-      while(cursor<target-1e-4){
-        cursor=Math.min(target,cursor+chunkSec);
-        nextCam=await seekDirector(cursor,c);
-        await maybeExpandActiveGrid();
-        if(initialOwners&&directorTelemetry(c,nextCam).cities.some(city=>initialOwners.has(city.name)&&initialOwners.get(city.name)!==city.owner)){
+        const owners=checkCities?new Map((await directorTelemetry(c)).cities.map(city=>[city.name,city.owner])):null;
+        for(let tick=1;;tick++){
+          time=Math.min(target,start+tick*.5);
+          nextCam=await seekDirector(time,c);
+          await maybeExpandActiveGrid();
+          if(time>=target)break;
+          const needCities=owners&&tick%10===0;
+          const citiesAtTick=needCities?(await directorTelemetry(c,nextCam)).cities:undefined;
+          const frame=battleTelemetryCamera(nextCam,c.width,c.height,deps.isGlobeActive());
+          // Political edits are serialized between rounds. Only the first tick needs their history.
+          if(await emit(time,frame,sharedMap(tick===1)))break;
+          if(owners&&citiesAtTick?.some(city=>owners.has(city.name)&&owners.get(city.name)!==city.owner))break;
+          if(untilTargets&&tick%4===0&&await anyTargetCaptured())break;
+        }
+      }else if((untilTargets||step.stopOnCityCapture||isCombatGridCropped(frontline.modelData?.bounds,frontline.scene?.political?.overviewBounds))&&target-frontline.time>2){
+        const initialOwners=step.stopOnCityCapture&&target-frontline.time>5
+          ?new Map((await directorTelemetry(c)).cities.map(city=>[city.name,city.owner])):null;
+        const chunkSec=untilTargets?2:initialOwners?5:2;
+        let cursor=frontline.time;
+        while(cursor<target-1e-4){
+          cursor=Math.min(target,cursor+chunkSec);
+          nextCam=await seekDirector(cursor,c);
+          await maybeExpandActiveGrid();
+          if(initialOwners&&(await directorTelemetry(c,nextCam)).cities.some(city=>initialOwners.has(city.name)&&initialOwners.get(city.name)!==city.owner)){
           time=cursor;
           break;
         }
@@ -1761,6 +1822,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       },
       async planCityAdvance(input){
         if(!exportLoaded||!frontline.modelData)throw Error('Start battle first');
+        await ensureDirectorMinorCities();
         const allCities=[...telemetryCities(),...(frontline.scene?.cities||[])];
         const searchBounds=frontline.scene?.political?.overviewBounds??frontline.modelData.bounds;
         const target=input.pickedWorld
@@ -1785,6 +1847,9 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
             side:input.side,
             duration:input.duration,
             pressure:input.pressure,
+            allowDistant:input.allowDistant,
+            guaranteed:input.guaranteed,
+            untilTarget:input.untilTarget,
             ...(typeof input.maxDistanceKm==='number'&&Number.isFinite(input.maxDistanceKm)&&input.maxDistanceKm>0?{maxDistanceMetres:input.maxDistanceKm*1000}:{}),
             candidates:allCities
           }
@@ -1797,6 +1862,8 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
           target:plan.target,
           pressure:plan.pressure,
           duration:plan.duration,
+          ...(plan.untilTarget?{untilTarget:true}:{}),
+          ...(plan.guaranteed?{guaranteed:true}:{}),
           sectorMetres:plan.sectorMetres,
           frontDistanceKm:plan.frontDistanceKm,
           maxFrontDistanceKm:plan.maxFrontDistanceKm

@@ -3,7 +3,7 @@ export const battleMcpTool='nomos_battle';
 // A battle MCP operation can expose several map commands through its arguments.
 // The map's IDs identify those individual operations, including actions in a draft.
 export const battleMcpCommands={
- orders:'nomos_issue_commands',
+ orders:'nomos_attack_city',
  timeline:'nomos_step_or_seek',
  faction:'nomos_switch_faction',
  peace:'nomos_separate_peace',
@@ -16,7 +16,6 @@ export const battleMcpCommands={
 const {orders,timeline,faction,provinces,counties,cut}=battleMcpCommands;
 export const battleCommandTools:Readonly<Record<string,readonly string[]>>={
  city:[orders],
- pincer:[orders],
  seek:[timeline],
  frontReset:[timeline],
  faction:[faction],
@@ -33,8 +32,7 @@ export const battleCommandTools:Readonly<Record<string,readonly string[]>>={
 
 /** Parameter choices narrowing a batch tool to the operation named in a table row. */
 export const battleCommandHints:Readonly<Record<string,string>>={
- city:'在 cityAdvances 中填写城市名，可指定一方、力度和持续时间。',
- pincer:'在 commands 中填写 point 和 pressure，并设置 mode 为 pincer。',
+ city:'在 attacks 中填写目标城市名与战报标题，支持一轮指定 1..N 个城市。',
  seek:'seekTo 指定要回看的战局秒数，保留后续指令。',
  frontReset:'共享战局使用 rewindTo: 0，回到起点并截断后续编辑。',
  faction:'使用 action="assign"，red、blue 填本次要归入两方的国家 ID，未列出的国家保持原阵营。战中整批同时生效。declaration 指定同步宣战的发起方，双方都须列出。带割地条件的改盟使用 begin、preview，再用 nomos_finish_settlement 定稿。',

@@ -1,47 +1,82 @@
-import {AUTO_EVENT_FILLERS,type BattleTelemetry} from '../contracts/battle-script.js';
+import {AUTO_EVENT_FILLERS,computeGeographicDistanceMetres,type BattleCityTelemetry,type BattleTelemetry} from '../contracts/battle-script.js';
 
 const MAX_CAPTURED_SUMMARY=12;
+const FAR_MAJOR_TOTAL=12;
 
-function nearestAnchorCity(anchor:{world?:[number,number];norm?:[number,number]},cities:BattleTelemetry['cities']){
- if(!cities?.length)return '';
- const ax=anchor.world?.[0],ay=anchor.world?.[1];
- if(typeof ax==='number'&&typeof ay==='number'){
-  let best='';let bestD2=Infinity;
-  for(const c of cities){
-   const dx=c.world[0]-ax,dy=c.world[1]-ay,d2=dx*dx+dy*dy;
-   if(d2<bestD2){bestD2=d2;best=c.zhName||c.name;}
-  }
-  return best;
+function cityImportanceScore(c:BattleCityTelemetry){
+ return (c.capital?1e9:0)+(c.provincial?1e7:0)+(!c.minor?1e5:0)+(c.pop??0);
+}
+
+function summarizeCitiesByFrontDistance(t:BattleTelemetry){
+ const raw=t.cities??[];
+ if(!raw.length)return undefined;
+ if(t.participants.length<2){
+  const seen=new Set<string>();
+  return raw
+   .filter(c=>!c.minor)
+   .sort((a,b)=>cityImportanceScore(b)-cityImportanceScore(a))
+   .filter(c=>{const k=c.name.toLowerCase();if(seen.has(k))return false;seen.add(k);return true;})
+   .slice(0,15)
+   .map(c=>({city:c.name,...(c.zhName?{zh:c.zhName}:{}),...(c.capital?{tier:'capital' as const}:c.provincial?{tier:'provincial' as const}:{tier:'major' as const})}));
  }
- return '';
+ const b=t.sceneBounds;
+ const theaterKm=computeGeographicDistanceMetres([b[0],b[1]],[b[2],b[3]])/1000;
+ const nearKm=Math.round(Math.max(60,Math.min(180,theaterKm*0.16)));
+ const redId=t.participants[0],blueId=t.participants[1];
+ const eligible=raw
+  .filter(c=>c.owner!=='Neutral'&&c.frontDistanceKm!==undefined)
+  .sort((a,b0)=>{
+   const da=a.frontDistanceKm!,db=b0.frontDistanceKm!;
+   if(Math.abs(da-db)>5)return da-db;
+   return cityImportanceScore(b0)-cityImportanceScore(a);
+  });
+ // Dedupe overlapping entries within 6 km (keeping higher tier / closer city first).
+ const deduped:BattleCityTelemetry[]=[];
+ const seenNames=new Set<string>();
+ for(const c of eligible){
+  const key=c.name.trim().toLowerCase();
+  if(seenNames.has(key))continue;
+  if(deduped.some(d=>Math.hypot(d.world[0]-c.world[0],d.world[1]-c.world[1])<6000&&cityImportanceScore(d)>=cityImportanceScore(c)))continue;
+  seenNames.add(key);
+  deduped.push(c);
+ }
+ const nearMajorRed:BattleCityTelemetry[]=[];
+ const nearMajorBlue:BattleCityTelemetry[]=[];
+ const nearMinorRed:BattleCityTelemetry[]=[];
+ const nearMinorBlue:BattleCityTelemetry[]=[];
+ for(const c of deduped){
+  if(c.frontDistanceKm!>nearKm)continue;
+  if(!c.minor){
+   if(c.owner===redId&&nearMajorRed.length<8)nearMajorRed.push(c);
+   else if(c.owner===blueId&&nearMajorBlue.length<8)nearMajorBlue.push(c);
+  }else{
+   if(c.owner===redId&&nearMinorRed.length<6)nearMinorRed.push(c);
+   else if(c.owner===blueId&&nearMinorBlue.length<6)nearMinorBlue.push(c);
+  }
+ }
+ const near=[...nearMajorRed,...nearMajorBlue,...nearMinorRed,...nearMinorBlue].sort((a,b0)=>a.frontDistanceKm!-b0.frontDistanceKm!);
+ const picked=new Set(near);
+ const farMajor=deduped
+  .filter(c=>!picked.has(c)&&c.frontDistanceKm!>nearKm&&!c.minor)
+  .sort((a,b0)=>{
+   const tierDiff=(b0.capital?3:b0.provincial?2:1)-(a.capital?3:a.provincial?2:1);
+   if(tierDiff!==0)return tierDiff;
+   return a.frontDistanceKm!-b0.frontDistanceKm!;
+  })
+  .slice(0,FAR_MAJOR_TOTAL);
+ const combined=[...near,...farMajor].sort((a,b0)=>a.frontDistanceKm!-b0.frontDistanceKm!);
+ return combined.map(c=>({
+  city:c.name,
+  ...(c.zhName?{zh:c.zhName}:{}),
+  side:(c.owner===redId?'red':'blue') as 'red'|'blue',
+  km:c.frontDistanceKm!,
+  tier:(c.capital?'capital':c.provincial?'provincial':c.minor?'minor':'major') as 'capital'|'provincial'|'major'|'minor'
+ }));
 }
 
 export function summarizeTelemetry(t:BattleTelemetry,opts?:{includeCities?:number;includeAnchorLocations?:boolean;compactStep?:boolean;compactCommands?:boolean;orderReceipt?:boolean}){
- const fmtAnchor=(a:BattleTelemetry['anchors'][number],tag?:string)=>{
-  const base=tag?`${a.id}(${tag})`:a.id;
-  if(!opts?.orderReceipt&&!opts?.includeAnchorLocations)return base;
-  const city=nearestAnchorCity(a,t.cities);
-  const xy=Array.isArray(a.norm)?`[${a.norm[0]},${a.norm[1]}]`:'';
-  return `${base}${city?`@${city}`:''}${xy}`;
- };
- const anchorIds=(side:'red'|'blue',prefix:'R'|'B')=>
-  t.anchors
-   .filter(a=>(a.side===side||a.id.startsWith(prefix))&&a.role!=='encircle'&&!a.id.startsWith('E'))
-   .map(a=>fmtAnchor(a));
- const encTag=(k?:string)=>k==='closed_pocket'?'closed':k==='edge_pinch'?'edge':'jaw';
- const encList=(side:'red'|'blue',prefix:'ER'|'EB')=>
-  t.anchors
-   .filter(a=>(a.role==='encircle'||a.id.startsWith(prefix))&&(a.side===side||a.id.startsWith(prefix)))
-   .map(a=>fmtAnchor(a,`${encTag(a.pocketKind)}${a.pinchDistanceKm!==undefined?`,${a.pinchDistanceKm}km`:''}`));
  const dRed=t.momentum&&t.momentum.elapsedStepSeconds>0?{dRed:t.momentum.redDeltaPct}:{};
  const active=()=>t.activeEvents.map(e=>({id:e.id,text:e.text,rem:Number(e.remainingSeconds.toFixed(1))}));
- const siegeEvents=t.newSiegeEvents?.length?t.newSiegeEvents:undefined;
- if(opts?.orderReceipt&&opts.compactCommands)return {
-  t:t.time,red:t.shares.red,blue:t.shares.blue,...dRed,anchors:{R:anchorIds('red','R'),B:anchorIds('blue','B')},
-  encircle:{ER:encList('red','ER'),EB:encList('blue','EB')},
-  ...(siegeEvents?{siegeEvents}:{}),
-  active:active()
- };
  const doneList=t.recentlyCompletedEvents
   ?.map(e=>e.text||e.title||e.id)
   .filter(s=>s&&!AUTO_EVENT_FILLERS.has(s));
@@ -62,46 +97,31 @@ export function summarizeTelemetry(t:BattleTelemetry,opts?:{includeCities?:numbe
   ...(capturedMore?{capturedMore}:{}),
   ...(warn?{warn}:{})
  };
+ const cities=opts?.includeCities===0?undefined:summarizeCitiesByFrontDistance(t);
+ if(opts?.orderReceipt&&opts.compactCommands)return {
+  t:t.time,red:t.shares.red,blue:t.shares.blue,...dRed,
+  ...(done?{done}:{}),
+  ...changes,
+  ...(cities?.length?{cities}:{}),
+  active:active()
+ };
  if(opts?.compactStep)return {
   t:t.time,red:t.shares.red,blue:t.shares.blue,activeCount:t.activeEvents.length,
   ...(done?{done:done.slice(0,limit)}:{}),
   ...(done&&done.length>limit?{doneMore:done.length-limit}:{}),
-  ...changes
+  ...changes,
+  ...(cities?.length?{cities}:{})
  };
- if(opts?.compactCommands&&!opts.orderReceipt)return {t:t.time,red:t.shares.red,blue:t.shares.blue,...dRed,active:active(),...changes};
- const R=anchorIds('red','R'),B=anchorIds('blue','B');
- const ER=encList('red','ER'),EB=encList('blue','EB');
- let cities:string[]|undefined;
- if(opts?.includeCities&&opts.includeCities>0){
-  const fb=t.frontBounds??t.sceneBounds;
-  const fx=(fb[0]+fb[2])*0.5,fy=(fb[1]+fb[3])*0.5;
-  const pSet=new Set([t.participants[0],t.participants[1],t.names[0],t.names[1]].map(s=>s.toLowerCase()));
-  const inView=t.cities.filter(c=>c.inView).sort((a,b)=>{
-   const ab=pSet.has(a.owner.toLowerCase())?0:1;
-   const bb=pSet.has(b.owner.toLowerCase())?0:1;
-   if(ab!==bb)return ab-bb;
-   const ar=a.reachable?0:1,br=b.reachable?0:1;
-   if(ar!==br)return ar-br;
-   if((a.frontDistanceKm??1e6)!==(b.frontDistanceKm??1e6))return (a.frontDistanceKm??1e6)-(b.frontDistanceKm??1e6);
-   if((a.capital?1:0)!==(b.capital?1:0))return (b.capital?1:0)-(a.capital?1:0);
-   return Math.hypot(a.world[0]-fx,a.world[1]-fy)-Math.hypot(b.world[0]-fx,b.world[1]-fy);
-  });
-  cities=inView.slice(0,opts.includeCities).map(c=>{
-   const sideTag=c.owner===t.participants[0]?'红':c.owner===t.participants[1]?'蓝':c.owner;
-   const distTag=c.frontDistanceKm!==undefined?`,${c.frontDistanceKm}km${c.reachable?'✓':''}`:'';
-   return `${c.zhName||c.name}${c.capital?'★':''}(${sideTag}${distTag})`;
-  });
- }
+ if(opts?.compactCommands&&!opts.orderReceipt)return {
+  t:t.time,red:t.shares.red,blue:t.shares.blue,...dRed,active:active(),...changes,
+  ...(cities?.length?{cities}:{})
+ };
  return{
   t:t.time,
   dur:t.duration,
   red:t.shares.red,
   blue:t.shares.blue,
   ...dRed,
-  ...(t.pockets.red>0||t.pockets.blue>0?{pockets:{r:t.pockets.red,b:t.pockets.blue}}:{}),
-  ...(R.length||B.length?{anchors:{...(R.length?{R}:{}),...(B.length?{B}:{})}}:{}),
-  ...(ER.length||EB.length?{encircle:{...(ER.length?{ER}:{}),...(EB.length?{EB}:{})}}:{}),
-  ...(siegeEvents?{siegeEvents}:{}),
   active:active(),
   ...(done?{done}:{}),
   ...changes,
