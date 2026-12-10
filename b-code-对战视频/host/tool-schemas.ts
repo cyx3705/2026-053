@@ -324,7 +324,7 @@ export const battleDirectingTools=[
  },
  {
   name:battleMcpCommands.orders,
-  description:'向指定城市发起进攻并锚定战报，推进战局并返回更新后的城市距前线距离（纯文本无图）。',
+  description:'分阶段推进至指定城市，达标即停止推进。战报锚定于该城，返回更新后的城市距前线距离（纯文本无图）。',
   inputSchema:{
    type:'object',
    required:['attacks'],

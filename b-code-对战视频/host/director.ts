@@ -2373,7 +2373,8 @@ function rosterCountryId(country:string){
      duration:300,
      allowDistant:true,
      guaranteed:true,
-     untilTarget:true
+     untilTarget:true,
+     staged:true
     });
     const delay=Math.max(0,atk.delaySeconds??0);
     const cmdTime=Math.max(t,t+delay);

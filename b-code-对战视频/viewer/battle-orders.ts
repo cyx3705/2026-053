@@ -24,6 +24,7 @@ export interface BattleOrderItem {
  pointPush?:boolean;
  encirclePush?:boolean;
  cityPush?:boolean;
+ cityAttackStage?:Drive['cityAttackStage'];
  guaranteed?:boolean;
  untilTarget?:boolean;
  kind?:'attack'|'defend'|'pressure'|'encircle';
@@ -235,7 +236,7 @@ export async function resolveBattleOrders(items:BattleOrderItem[],{
     }
    }
    if(isCity&&tgt){
-    const drive={kind:'attack' as const,cityPush:true,...(isGuaranteed?{guaranteed:true}:{}),...(item.untilTarget?{untilTarget:true,targetX:tgt.x,targetY:tgt.y}:{}),launchX:origin.x,launchY:origin.y,actor:owner,x:tgt.x,y:tgt.y,headingDegrees:heading,start:itemStart,duration:dur,rampSeconds:1,lengthMetres:0,sectorMetres:sector,pressureGroundMetresPerSecond:pressureMps};
+    const drive:Drive={kind:'attack',cityPush:true,...(isGuaranteed?{guaranteed:true}:{}),...(item.untilTarget?{untilTarget:true,targetX:tgt.x,targetY:tgt.y}:{}),...(item.cityAttackStage?{cityAttackStage:item.cityAttackStage}:{}),launchX:origin.x,launchY:origin.y,actor:owner,x:tgt.x,y:tgt.y,headingDegrees:heading,start:itemStart,duration:dur,rampSeconds:item.cityAttackStage?.index?0.5:1,lengthMetres:0,sectorMetres:sector,pressureGroundMetresPerSecond:pressureMps};
     resolved.push({drive,command:{...drive,id:'city-pressure-',kind:'pressure',cityPush:true,...(isGuaranteed?{guaranteed:true}:{}),caption:item.caption||'',side:resolvedSide,point:[origin.x,origin.y],target:[tgt.x,tgt.y],pressure:phys.pressure,...(item.orderId?{orderId:item.orderId}:{}),...(item.orderKind?{orderKind:item.orderKind}:{})}});
     continue;
    }
@@ -446,6 +447,7 @@ export function planCityAdvancePressure(
   allowDistant?:boolean;
   guaranteed?:boolean;
   untilTarget?:boolean;
+  staged?:boolean;
   candidates?:CityCandidate[];
  }
 ){
@@ -549,8 +551,21 @@ export function planCityAdvancePressure(
  const sectorMetres=guaranteed
   ?Math.round(Math.min(115000,Math.max(phys.sectorMetres*mods.sectorScale,solverCellMetres*5.0,42000)))
   :Math.round(Math.max(phys.sectorMetres*mods.sectorScale,solverCellMetres*4.5,26000,(nearest.dist/metric)*1.28+solverCellMetres*3.0));
- const point:Point=[Math.round(approachX),Math.round(approachY)];
+ const point:Point=opts?.staged?[Math.round(nearest.x),Math.round(nearest.y)]:[Math.round(approachX),Math.round(approachY)];
  const targetPt:Point=[Math.round(target.x),Math.round(target.y)];
+ const cityWaypoints:Point[]=[];
+ if(opts?.staged){
+  const count=Math.min(6,Math.ceil(frontDistGeoM/Math.max(65000,geoCellMetres*4)));
+  let previous=-1;
+  for(let stage=1;stage<count;stage++){
+   const f=stage/count;
+   const x=point[0]+(targetPt[0]-point[0])*f,y=point[1]+(targetPt[1]-point[1])*f;
+   const gx=Math.round((x-b[0])/dx),gy=Math.round((b[3]-y)/dy),idx=gy*w+gx;
+   if(idx===previous||idx===tgy*w+tgx||!dom[idx]||model.sea?.[idx]||(getPhi(idx)<0)===(attackerSide==='red'))continue;
+   cityWaypoints.push([Math.round(b[0]+gx*dx),Math.round(b[3]-gy*dy)]);
+   previous=idx;
+  }
+ }
  const plan={
   city:{name:target.name,...(target.zhName?{zhName:target.zhName}:{}),world:targetPt},
   side:attackerSide,actor,point,target:targetPt,pressure,duration,
@@ -559,6 +574,7 @@ export function planCityAdvancePressure(
   sectorMetres,
   frontDistanceKm:Math.round(frontDistGeoM/1000),
   maxFrontDistanceKm:Math.round(maxDistGeoM/1000),
+  ...(opts?.staged?{cityWaypoints}:{}),
  };
  const item:BattleOrderItem={
   ...cityPressureOrder(plan),pressureGroundMetresPerSecond,

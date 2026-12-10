@@ -1,3 +1,5 @@
+import type {CityAttackArrow} from '../contracts/battle-types.js';
+
 export interface TickCache{
  tick:number;
  field:Float32Array;
@@ -7,6 +9,7 @@ export interface TickCache{
  highlightAt?:number;
  bounds:[number,number,number,number]|null;
  activeBounds?:[number,number,number,number]|null;
+ cityAttackArrows?:CityAttackArrow[];
  tugs:{actor:number;x:number;y:number;tx:number;ty:number;start:number;duration:number;isCounter?:boolean;isPocket?:boolean}[];
 }
 
@@ -54,6 +57,7 @@ export function sampleTick(s0:TickCache,s1:TickCache|undefined,frac:number,time:
   frontBounds,
   activeFrontBounds,
   tugDrives,
+  cityAttackArrows:s0.cityAttackArrows,
   metrics:{solveMs:solveMs+performance.now()-started,contourMs:0},
  };
 }

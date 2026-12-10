@@ -25,7 +25,7 @@ async function checkColors(output:any){
   notify=()=>{clearTimeout(timer);notify=undefined;resolve();};
  });
  const cpu=queue.shift();
- for(const key of ['time','revision','frontBounds','tugDrives']){
+ for(const key of ['time','revision','frontBounds','tugDrives','cityAttackArrows']){
   if(JSON.stringify(cpu[key])!==JSON.stringify(output[key]))throw Error('CPU / CUDA state mismatch at '+output.time+' in '+key);
  }
  for(const key of ['field','occupation','controlPaint']){

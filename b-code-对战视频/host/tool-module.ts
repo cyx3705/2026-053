@@ -15,7 +15,7 @@ function notesFor(names:readonly string[]){
  const notes:string[]=[];
  if(names.some(name=>markerTools.has(name)))notes.push(markerNote);
  if(names.some(name=>name==='nomos_start_battle'||name==='nomos_resume_battle'))notes.push(isolatedBattleNote);
- if(names.includes(orders))notes.push('极简进攻工具：传入 attacks:[{city, title, ...}] 即可持续朝目标城市施压直至攻占，战报自动锚定于该城市。每轮仅返回纯文本 JSON（含近前线小城与远方大城的最新 km 距离，不返回截图）。只移动时间请用 nomos_step_or_seek。');
+ if(names.includes(orders))notes.push('进攻工具接收 attacks:[{city, title, ...}]。各阵营分阶段朝目标城市推进，攻占后停止，战报自动锚定于该城市。每轮返回纯文本 JSON，含近前线小城与远方大城的最新 km 距离。只移动时间请用 nomos_step_or_seek。');
  if(names.includes(battleMcpCommands.finish))notes.push('可处理全局停战、带割地的改盟、单独媾和及投降草案。确认时可附图上标识，终局和约可用 continueAfter 转为阶段条约。');
  if(names.some(name=>name===battleMcpCommands.provinces||name===battleMcpCommands.counties||name===battleMcpCommands.cut))notes.push('预览只给实际绘制的标签发回对应坐标。临时代号仅与图像回执的 view 和当前草案版本配合使用。');
  if(names.includes('nomos_split_country'))notes.push('regions 可传 {point, level}（EPSG:3857 米）、区划名称或 country:ISO3。');

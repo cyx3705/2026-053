@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 
 async function loadBundle(contents){
  const result=await build({
   stdin:{
-   resolveDir:new URL('../../',import.meta.url).pathname.replace(/^\/(\w:)/,'$1').replace(/\/$/,''),
+   resolveDir:fileURLToPath(new URL('../../',import.meta.url)),
    contents,
   },
   bundle:true,
@@ -17,10 +18,13 @@ async function loadBundle(contents){
  return import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
 }
 
-test('guaranteed city corridor captures distant high-resistance city and across-sea island',async()=>{
- const {NomosFrontModel,planCityAdvancePressure,resolveBattleOrders}=await loadBundle(`
+test('guaranteed city corridor captures distant high-resistance city and across-sea island',async(t)=>{
+ const {NomosFrontModel,planCityAdvancePressure,resolveBattleOrders,expandOrderItems,cityPressureOrder,parseBattleScript,formatBattleScript}=await loadBundle(`
   export {NomosFrontModel} from './b-code-对战视频/viewer/frontline-model.ts';
   export {planCityAdvancePressure,resolveBattleOrders} from './b-code-对战视频/viewer/battle-orders.ts';
+  export {expandOrderItems} from './b-code-对战视频/viewer/battle-compiler-runtime.ts';
+  export {cityPressureOrder} from './b-code-对战视频/contracts/director.ts';
+  export {parseBattleScript,formatBattleScript} from './b-code-对战视频/contracts/battle-script.ts';
  `);
 
  // 48x24 grid spanning ~600km east-west with mountain barrier + strait crossing.
@@ -97,6 +101,54 @@ test('guaranteed city corridor captures distant high-resistance city and across-
   if(solver.phi[targetIdx]<0){capturedAt=solver.time;break;}
  }
  assert.ok(capturedAt>0,`expected IslandPort to fall within 45s across mountains & strait (phi=${solver.phi[targetIdx]})`);
+
+ await t.test('staged city attack advances one red arrow at a time and turns off on capture',async()=>{
+  const plan=planCityAdvancePressure(modelData,i=>modelData.phi[i],{name:'IslandPort',x:525000,y:150000},
+   {factions:modelData.factions,allowDistant:true,guaranteed:true,untilTarget:true,staged:true});
+  assert.ok(plan.cityWaypoints.length>=2);
+  const order={...cityPressureOrder(plan),id:'attack-island',time:0};
+  const script=parseBattleScript('battle RedState vs BlueState');
+  script.orders.push(order);
+  const savedOrder=parseBattleScript(formatBattleScript(script),{strict:true}).orders[0];
+  assert.deepEqual(savedOrder.cityWaypoints,plan.cityWaypoints);
+  const items=expandOrderItems(savedOrder,undefined,{modelData,gridPhi:i=>modelData.phi[i]});
+  const staged=await resolveBattleOrders(items,{
+   model:modelData,factions:modelData.factions,simTime:0,remaining:120,
+   getPhi:i=>modelData.phi[i],probe:()=>({owner:'RedState'})
+  });
+  assert.equal(staged.length,plan.cityWaypoints.length+1);
+  const grid={...modelData,drives:staged.map(r=>r.drive)};
+  const stagedSolver=new NomosFrontModel(grid);
+  const visibleTargets=[];
+  let checkpoint;
+  for(let i=0;i<800&&stagedSolver.phi[targetIdx]>0;i++){
+   const arrows=stagedSolver.cityAttackArrows();
+   assert.ok(arrows.length<=1);
+   if(arrows.length){
+    const [arrow]=arrows;
+    assert.equal(arrow.side,'red');
+    const target=arrow.to.join(',');
+    if(target!==visibleTargets.at(-1))visibleTargets.push(target);
+    if(visibleTargets.length>1&&!checkpoint){
+     checkpoint={tick:stagedSolver.tick,grid:stagedSolver.captureSnapshot(),arrows};
+     const regridded=new NomosFrontModel(grid);
+     regridded.setEpochInitialState(stagedSolver.tick,stagedSolver.phi);
+     regridded.carryCityAttackProgress(stagedSolver);
+     assert.deepEqual(regridded.cityAttackArrows(),arrows);
+    }
+   }
+   stagedSolver.step();
+  }
+  assert.ok(checkpoint,'the second stage should activate before capture');
+  assert.ok(visibleTargets.length>1);
+  assert.equal(visibleTargets.at(-1),plan.target.join(','));
+  assert.ok(stagedSolver.phi[targetIdx]<0,'staged attack should capture the city');
+  assert.deepEqual(stagedSolver.cityAttackArrows(),[]);
+  stagedSolver.step();
+  assert.ok(stagedSolver.driveWeightsBuf.every(weight=>weight===0));
+  stagedSolver.restoreSnapshot(checkpoint.tick,checkpoint.grid);
+  assert.deepEqual(stagedSolver.cityAttackArrows(),checkpoint.arrows);
+ });
 });
 
 test('summarizeTelemetry returns distance-tiered cities (near includes minor, far only major) without anchors',async()=>{

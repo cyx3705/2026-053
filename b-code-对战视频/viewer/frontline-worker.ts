@@ -132,6 +132,7 @@ async function ensureEpochTick(ep:EpochWorkerState,targetTick:number,checkToken:
   bounds:m.frontBounds(),
   activeBounds:m.activeFrontBounds(),
   tugs:collectTugs(m,targetTick*dt),
+  cityAttackArrows:m.cityAttackArrows(),
   occupation:outputs.occupation,
   controlPaint:outputs.controlPaint,
   paintRevision:outputs.paintRevision,
@@ -278,6 +279,7 @@ async function handleMessage(msg:WorkerInput|ExportWorkerInput){
   );
   const nextModel=createModel(nextGm);
   nextModel.setEpochInitialState(startTick,proj.phi,proj.changed,proj.affected);
+  nextModel.carryCityAttackProgress(prevEp.model);
   const nextTracker=new ControlZoneTracker(nextModel,undefined,native?.frames);
   let nextRegions=noRegions;
   const hasCodes=hasControlRegionSources(nextGm,msg.regionCodes);
@@ -314,7 +316,7 @@ async function handleMessage(msg:WorkerInput|ExportWorkerInput){
   workerPost({
    type:'colors',time:model.time,requestedTime:msg.time,controlPaint:s0.controlPaint,highlightAt:s0.highlightAt,
    occupationError,revision:msg.revision,rings,layers,versions,frontBounds:s0.bounds,activeFrontBounds:s0.activeBounds,
-   tugDrives:s0.tugs,metrics:{solveMs:solveEnd-started,contourMs:performance.now()-solveEnd},
+   tugDrives:s0.tugs,cityAttackArrows:s0.cityAttackArrows,metrics:{solveMs:solveEnd-started,contourMs:performance.now()-solveEnd},
   });
   return;
  }
@@ -401,7 +403,7 @@ async function handleMessage(msg:WorkerInput|ExportWorkerInput){
   const solveEnd=performance.now(),version=(model.outputVersion=(model.outputVersion||0)+1);
   const rings=model.contours(),layers=tracker.contours(),versions:Record<string,number>={owner:version};
   for(const name of Object.keys(layers))versions[name]=version;
-  workerPost({type:'colors',time:model.time,requestedTime:msg.time,controlPaint:s0.controlPaint,highlightAt:s0.highlightAt,occupationError,revision:msg.revision,rings,layers,versions,frontBounds:s0.bounds,activeFrontBounds:s0.activeBounds,tugDrives:s0.tugs,metrics:{solveMs:solveEnd-started,contourMs:performance.now()-solveEnd}});
+  workerPost({type:'colors',time:model.time,requestedTime:msg.time,controlPaint:s0.controlPaint,highlightAt:s0.highlightAt,occupationError,revision:msg.revision,rings,layers,versions,frontBounds:s0.bounds,activeFrontBounds:s0.activeBounds,tugDrives:s0.tugs,cityAttackArrows:s0.cityAttackArrows,metrics:{solveMs:solveEnd-started,contourMs:performance.now()-solveEnd}});
   return;
  }
  if(msg.type==='field-strength'&&model){
@@ -448,10 +450,10 @@ async function handleMessage(msg:WorkerInput|ExportWorkerInput){
  if((msg.type==='drive'||msg.type==='drives')&&model){
   const list=msg.type==='drive'?[msg.drive]:msg.drives;
   if(list.length){
+   clearTickCache();
    for(const [k] of epochs)if(k>activeEpochIndex)epochs.delete(k);
    const minStart=Math.min(...list.map(d=>d.start));
    if(minStart<model.time-model.data.dt*2.5){
-    clearTickCache();
     for(const d of list)model.addDrive(d);
     tracker.invalidateCheckpointsFromTime(minStart);
     tracker.restore(minStart);
@@ -509,6 +511,7 @@ async function handleMessage(msg:WorkerInput|ExportWorkerInput){
   frontBounds:s0.bounds,
   activeFrontBounds:s0.activeBounds,
   tugDrives:s0.tugs,
+  cityAttackArrows:s0.cityAttackArrows,
   metrics:{solveMs:solveEnd-started,contourMs:performance.now()-solveEnd},
  });
 }

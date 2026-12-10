@@ -104,9 +104,10 @@ export class CombatArrows{
   this.redraw();
  }
  cancel(){this.stroke=null;this.side=undefined;this.palette?.remove();this.palette=undefined;this.redraw();}
- draw(ctx:CanvasRenderingContext2D,camera:Camera,state:MapState,simTime?:number,showToolArrows=false){
+ draw(ctx:CanvasRenderingContext2D,camera:Camera,state:MapState,simTime?:number,showToolArrows=false,showCityAttackArrows=true){
   if(!state.combatActive||!state.combatVisible)return;
-  if(!state.arrows&&!showToolArrows&&!this.stroke)return;
+  const cityAttackArrows=showCityAttackArrows?this.frontline.colors?.cityAttackArrows:undefined;
+  if(!state.arrows&&!showToolArrows&&!this.stroke&&!cityAttackArrows?.length)return;
   const globe=state.projection==='globe'?state.globe:undefined;
   const frame=globe&&(state.globeFrame??globe.frame(state.width,state.height,state.globeLighting,state.sunLon));
   const project=(p:XY)=>frame?globe!.projectMercator(p.x,p.y,frame):{
@@ -135,6 +136,7 @@ export class CombatArrows{
    const time=simTime??this.frontline.getSimTime();
    const factions=this.frontline.activeFactions();
    for(const command of scene.scenario.commands){
+    if(command.cityAttackStage)continue;
     const from=command.from??command.point,to=command.to??command.target;
     if(!from||!to||from.length<2||to.length<2||command.duration<=0)continue;
     const age=time-command.start;
@@ -144,6 +146,9 @@ export class CombatArrows{
     const alpha=(1-.55*Math.min(1,age/command.duration))*(1-Math.max(0,(age-command.duration)/3));
     segment({x:from[0],y:from[1]},{x:to[0],y:to[1]},command.kind==='defend'?'defend':'attack',side,alpha);
    }
+  }
+  for(const {from,to,side} of cityAttackArrows??[]){
+   segment({x:from[0],y:from[1]},{x:to[0],y:to[1]},'attack',side,.9);
   }
   if(this.stroke){
    const {pts,mode,side}=this.stroke;

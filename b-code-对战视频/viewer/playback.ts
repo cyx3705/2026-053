@@ -201,7 +201,7 @@ export function createBattlePlayback(deps:PlaybackContext){
   if(frontline.chronicles?.length)bs.chronicles=frontline.chronicles.filter(e=>e.time<=dur+1e-6).map(e=>({...e}));
   bs.cameras=liveCameras.filter(k=>k.time<=dur+1e-6).map(k=>({...k,...(k.center?{center:[...k.center] as [number,number]}:{})}));
   bs.orders=(frontline.scene.scenario.commands||[])
-   .filter((c:any)=>(((c.pointPush||c.encirclePush||c.cityPush)&&(Array.isArray(c.point)||Array.isArray(c.target)))||(Array.isArray(c.from)&&Array.isArray(c.to)))&&hasBattleOrderFaction(c)&&c.start<=dur+1e-6&&(!liveScriptPlan||!c.orderId))
+   .filter((c:any)=>!c.cityAttackStage&&(((c.pointPush||c.encirclePush||c.cityPush)&&(Array.isArray(c.point)||Array.isArray(c.target)))||(Array.isArray(c.from)&&Array.isArray(c.to)))&&hasBattleOrderFaction(c)&&c.start<=dur+1e-6&&(!liveScriptPlan||!c.orderId))
    .map((c:any,i:number)=>(c.pointPush||c.encirclePush||c.cityPush)&&(Array.isArray(c.point)||Array.isArray(c.target))
     ?{id:c.id||`ord-${i+1}`,time:c.start,kind:(c.encirclePush?'encircle':'pressure') as 'encircle'|'pressure',actor:c.actor,side:c.side,point:(Array.isArray(c.point)?[c.point[0],c.point[1]]:[c.target[0],c.target[1]]) as [number,number],...(Array.isArray(c.target)?{target:[c.target[0],c.target[1]] as [number,number]}:{}),pressure:c.pressure,duration:c.duration,sectorMetres:c.sectorMetres,...(c.cityPush?{cityPush:true as const}:{}),caption:c.caption}
     :{
@@ -214,6 +214,9 @@ export function createBattlePlayback(deps:PlaybackContext){
    bs.orders=[...structuredClone(source.orders),...bs.orders];
    bs.cameras=liveCameras.length?bs.cameras:structuredClone(source.cameras);
    bs.dynamicsChanges=[...structuredClone(source.dynamicsChanges),...bs.dynamicsChanges.filter(d=>!source.dynamicsChanges.some(original=>Math.abs(d.time-original.time)<.05))];
+  }else{
+   const staged=(frontline.scene.scenario.scriptOrders??[]).filter(o=>o.cityWaypoints&&o.time<=dur+1e-6);
+   bs.orders.push(...structuredClone(staged));
   }
   if(frontline.scene.transitions?.length)bs.transitions=frontline.scene.transitions.filter(tr=>tr.time<=dur+1e-6).map(tr=>({...tr}));
   if(frontline.scene.settlement)bs.settlement=frontline.scene.settlement;

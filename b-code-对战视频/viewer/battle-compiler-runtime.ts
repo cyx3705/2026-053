@@ -16,6 +16,7 @@ import {nomosFont} from '../../../2026-052-NomosCore/b-code-图引擎/src/dom.js
 import {GlobeCamera,MERCATOR_WORLD_WIDTH,type GlobeFrame} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
 import {projectEventPoint} from './situation-hud.js';
 import type {Bounds,Camera,ControlRegionEntry,GridModel,Point,Scene,ScenarioSituation} from '../contracts/battle-types.js';
+import type {BattleOrderItem} from './battle-orders.js';
 import {changesBattlefield,type FactionTransition,type SplitEntitySpec,type WarFactions} from '../contracts/settlement.js';
 import {
  CITY_ZH_NAMES,
@@ -599,7 +600,7 @@ export function expandOrderItems(
  order:BattleOrderEntry,
  arrows:any,
  frontline:any
-):{from?:XY;to?:XY;point?:XY;target?:XY;pressure?:number;side?:'red'|'blue';pointPush?:boolean;encirclePush?:boolean;cityPush?:boolean;guaranteed?:boolean;untilTarget?:boolean;kind:'attack'|'defend'|'pressure'|'encircle';actor?:string;duration?:number;startOffset?:number;sectorMetres?:number;pressureGroundMetresPerSecond?:number;caption?:string;orderId?:string;orderKind?:string}[]{
+):BattleOrderItem[]{
  if(isUnaffiliatedArrowOrder(order))return [];
  const base={
   ...(order.actor?{actor:order.actor}:{}),
@@ -650,7 +651,7 @@ export function expandOrderItems(
     ?Math.max(Math.round(phys.sectorMetres*sectorScale),Math.round(Math.min(Math.max(18000,solverCellMetres*9)*sectorScale,Math.max(solverCellMetres*2.2,gapSolverM*0.45))))
     :undefined));
   const scaledPressureMps=order.pressureGroundMetresPerSecond??(hasGrid&&!isCity&&!isEnc?undefined:Math.round(phys.pressureGroundMetresPerSecond*speedScale));
-  return[{
+  const item:BattleOrderItem={
    ...base,
    kind:isEnc?'encircle':'pressure',
    pointPush:!isEnc&&!isCity,
@@ -662,7 +663,14 @@ export function expandOrderItems(
    ...(sectorMetres!==undefined?{sectorMetres}:{}),
    // resolveBattleOrders computes the city multiplier and per-frontline local scale for commands emitted by either input.
    pressureGroundMetresPerSecond:isCity&&order.cityPush?undefined:scaledPressureMps
-  }];
+  };
+  if(!isCity||!order.cityPush||!order.cityWaypoints||!order.point||!order.target)return [item];
+  const legs=[order.point,...order.cityWaypoints,order.target];
+  return legs.slice(1).map(([x,y],index)=>({
+   ...item,untilTarget:true,
+   point:{x:legs[index][0],y:legs[index][1]},target:{x,y},
+   cityAttackStage:{orderId:order.id,index,objective:order.target!}
+  }));
  }
  if(order.kind==='attack'||order.kind==='defend'){
   if(!order.from||!order.to)return [];

@@ -319,6 +319,8 @@ export interface BattleOrderEntry {
  kind:BattleOrderKind;
  /** Use the same city-pressure physics as a map click. Older target orders retain their historical speed. */
  cityPush?:true;
+ /** Intermediate objectives for a sequential city attack. An empty list means only the final stage is needed. */
+ cityWaypoints?:Point[];
  actor?:string;
  side?:'red'|'blue';
  point?:Point;
@@ -881,6 +883,7 @@ export function formatOrderStatement(o:BattleOrderEntry):string{
   if(o.target)parts.push(`target=${fmtPt(o.target)}`);
   if(o.pressure!==undefined)parts.push(`pressure=${clampNum(o.pressure,0,100,50)}`);
   if(o.kind==='pressure'&&o.cityPush)parts.push('cityPush=1');
+  if(o.cityWaypoints)parts.push(`cityWaypoints=[${o.cityWaypoints.map(fmtPt).join(',')}]`);
   if(o.untilTarget)parts.push('untilTarget=1');
   if(o.guaranteed)parts.push('guaranteed=1');
   if(o.id)parts.push(`id=${JSON.stringify(o.id)}`);
@@ -1010,6 +1013,7 @@ const isText=(value:unknown):value is string=>typeof value==='string'&&Boolean(v
 const isTextList=(value:unknown):value is string[]=>Array.isArray(value)&&value.length>0&&value.every(isText);
 const isPointList=(value:unknown)=>Array.isArray(value)&&value.length>0&&value.every(isPoint);
 const isPath=(value:unknown)=>Array.isArray(value)&&value.length>=2&&value.every(isPoint);
+const isCityWaypointList=(value:unknown):value is Point[]=>Array.isArray(value)&&value.length<=5&&value.every(isPoint);
 const isVectorList=(value:unknown)=>Array.isArray(value)&&value.length>0&&value.every(v=>Array.isArray(v)&&v.length===2&&v.every(isPoint));
 function isThermalDamping(value:unknown):value is 1|2{return value===1||value===2;}
 const isIntroFlag=(value:unknown)=>[true,false,0,1,'true','false','0','1'].includes(value as boolean|number|string);
@@ -1041,7 +1045,7 @@ const scriptFieldRules:Record<string,ScriptFieldRules>={
  // Accept the legacy duration field when reading old text scripts.
  situation:{id:isText,title:isText,text:isText,duration:positive,marker:isMarkerKind,point:isPoint,to:isPoint,side:eventSide,countries:isTextList,order:isText,scale:positive,angle:Number.isFinite,curvature:inRange(-1.5,1.5)},
  camera:{mode:oneOf('auto','overview','focus','theater'),center:isPoint,scale:positive},
- pressure:{...pointOrderFields,id:isText,target:isPoint,cityPush:value=>value===1,untilTarget:value=>value===1,guaranteed:value=>value===1,orders:isPressureBatch},
+ pressure:{...pointOrderFields,id:isText,target:isPoint,cityPush:value=>value===1,cityWaypoints:isCityWaypointList,untilTarget:value=>value===1,guaranteed:value=>value===1,orders:isPressureBatch},
  encircle:{...pointOrderFields,id:isText,target:isPoint,untilTarget:value=>value===1},
  attack:{...vectorOrderFields,from:isPoint,to:isPoint},
  defend:{...vectorOrderFields,from:isPoint,to:isPoint},
@@ -1233,6 +1237,7 @@ function checkScriptJson(raw:any){
    if(track==='orders'){
     if(!isOrderKind(item.kind))throw Error(`Unknown JSON order kind in ${field}`);
     if((item.kind==='pressure'||item.kind==='encircle')&&!isPoint(item.point))throw Error(`Missing or invalid JSON field ${field}.point`);
+    if(item.cityWaypoints!==undefined&&(item.kind!=='pressure'||item.cityPush!==true||!isPoint(item.target)||!isCityWaypointList(item.cityWaypoints)))throw Error(`Invalid JSON field ${field}.cityWaypoints`);
     if((item.kind==='attack'||item.kind==='defend')&&(!isPoint(item.from)||!isPoint(item.to)))throw Error(`Missing or invalid JSON endpoints in ${field}`);
     if(item.kind==='front_advance'&&!isPath(item.targetPolyline))throw Error(`Missing or invalid JSON field ${field}.targetPolyline`);
    }
@@ -1395,6 +1400,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
    }
    if(!Array.isArray(kv.point))throw Error(`Line ${lineNo+1}: ${op} requires point=[x,y]`);
    if(kv.cityPush===1&&!Array.isArray(kv.target))scriptLineError(lineNo+1,'cityPush requires a target city point');
+   if(kv.cityWaypoints!==undefined&&(op!=='pressure'||kv.cityPush!==1||!isCityWaypointList(kv.cityWaypoints)))scriptLineError(lineNo+1,'cityWaypoints requires a city push with at most five waypoints');
    const side=kv.side==='red'||kv.side==='blue'?kv.side:undefined;
    s.orders.push({
     id:isText(kv.id)?String(kv.id):`ord-${seq}`,time,kind:op,
@@ -1404,6 +1410,7 @@ export function parseBattleScript(source:string,options?:{strict?:boolean;requir
     ...(Array.isArray(kv.target)?{target:kv.target as Point}:{}),
     pressure:Number.isFinite(kv.pressure)?clampNum(kv.pressure,0,100,op==='encircle'?75:50):(op==='encircle'?75:50),
     ...(op==='pressure'&&kv.cityPush===1?{cityPush:true}:{}),
+    ...(isCityWaypointList(kv.cityWaypoints)?{cityWaypoints:kv.cityWaypoints}:{}),
     ...(kv.untilTarget===1?{untilTarget:true}:{}),
     ...(kv.guaranteed===1?{guaranteed:true}:{}),
     ...(Number.isFinite(kv.duration)?{duration:Number(kv.duration)}:{}),

@@ -80,6 +80,7 @@ export interface ColorsMessage {
   highlightAt?: number;
   frontBounds?: Bounds | null;
   activeFrontBounds?: Bounds | null;
+  cityAttackArrows?: CityAttackArrow[];
   tugDrives?: {
     actor: number;
     x: number;
@@ -91,6 +92,12 @@ export interface ColorsMessage {
     isCounter?: boolean;
     isPocket?: boolean;
   }[];
+}
+
+export interface CityAttackArrow {
+  side: 'red' | 'blue';
+  from: Point;
+  to: Point;
 }
 
 export interface RenderRequest {
@@ -187,6 +194,7 @@ export interface Drive {
   cityPush?: boolean;
   guaranteed?: boolean;
   untilTarget?: boolean;
+  cityAttackStage?: { orderId: string; index: number; objective: Point };
   launchX?: number;
   launchY?: number;
   targetX?: number;
@@ -320,6 +328,7 @@ export interface Scenario {
     pointPush?: boolean;
     encirclePush?: boolean;
     cityPush?: boolean;
+    cityAttackStage?: Drive['cityAttackStage'];
     guaranteed?: boolean;
     from?: number[];
     to?: number[];

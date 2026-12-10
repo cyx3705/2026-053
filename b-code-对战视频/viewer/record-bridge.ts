@@ -359,7 +359,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     introTime: number,
     videoTime: number,
     restoreViewport: boolean,
-    opts?: { telemetry?: BattleTelemetry; introPose?: IntroGlobePose; outroTime?: number; stillStrip?: StillStrip }
+    opts?: { telemetry?: BattleTelemetry; introPose?: IntroGlobePose; outroTime?: number; stillStrip?: StillStrip; showCityAttackArrows?: boolean }
   ) {
     const composeStarted = performance.now();
     const outroT = opts?.outroTime;
@@ -583,7 +583,8 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       },
       annotations() {
         if (peace && frontline.scene?.preview) drawSettlementDraftBorders(rctx, rcam, recState, peace);
-        if (!peace && recState.arrows) arrows?.draw(rctx, rcam, recState, videoTime);
+        if (!peace && (recState.arrows || opts?.showCityAttackArrows))
+          arrows?.draw(rctx, rcam, recState, frontline.getSimTime(videoTime), false, recState.arrows || opts?.showCityAttackArrows);
       },
       events() {
         if (!isOutro) composeUnifiedEvents(rctx, rcam, recState, displayTime, videoTime, introTime, chronicleEvents, peace);
@@ -880,7 +881,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     ...(directorMinorCache?.cities || []),
   ];
 
-  async function renderSurfaceFrame(time: number, c: FrameConfig, camOverride?: Camera, arbMarks?: BattleArbitrationMark[], renderOpts?: { outroTime?: number; fineGpu?: boolean }): Promise<BattleTelemetry | undefined> {
+  async function renderSurfaceFrame(time: number, c: FrameConfig, camOverride?: Camera, arbMarks?: BattleArbitrationMark[], renderOpts?: { outroTime?: number; fineGpu?: boolean; showCityAttackArrows?: boolean }): Promise<BattleTelemetry | undefined> {
     const renderCam = camOverride || camera;
     Object.assign(camera, renderCam);
     await ensureGpuForCamera(renderCam, c, renderOpts?.fineGpu);
@@ -918,7 +919,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
         });
       }
     }
-    composeRecordFrame(out, renderCam, c.width, c.height, INTRO_DURATION, time, false, { telemetry, outroTime: renderOpts?.outroTime, stillStrip: c.stillStrip });
+    composeRecordFrame(out, renderCam, c.width, c.height, INTRO_DURATION, time, false, { telemetry, outroTime: renderOpts?.outroTime, stillStrip: c.stillStrip, showCityAttackArrows: renderOpts?.showCityAttackArrows });
     return telemetry;
   }
 
@@ -933,7 +934,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       syncFrameCamera(cam);
       return directorTelemetry(c,cam);
     }
-    return await renderSurfaceFrame(time, c, cam) || await directorTelemetry(c, cam);
+    return await renderSurfaceFrame(time, c, cam, undefined, {showCityAttackArrows:true}) || await directorTelemetry(c, cam);
   }
 
   function applyDirectorDynamics(dynamics:NonNullable<DirectorAdvance['dynamics']>) {
@@ -983,6 +984,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     for(const order of orders){
       addPt((order as any).point);
       addPt((order as any).target);
+      order.cityWaypoints?.forEach(addPt);
       if(Array.isArray((order as any).points))for(const pt of (order as any).points)addPt(pt);
     }
     if(Number.isFinite(ox0))await maybeExpandActiveGrid([ox0,oy0,ox1,oy1]);
@@ -1766,7 +1768,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
         Object.assign(camera,await seekDirector(time,c));
       },
       async renderPreview(){
-        if(lastFrameCfg?.renderSurface===false)await renderSurfaceFrame(frontline.time,lastFrameCfg,camera);
+        if(lastFrameCfg?.renderSurface===false)await renderSurfaceFrame(frontline.time,lastFrameCfg,camera,undefined,{showCityAttackArrows:true});
       },
       async trimCurrentReplay(time,c){
         const simTime=frontline.getSimTime(time);
@@ -1850,6 +1852,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
             allowDistant:input.allowDistant,
             guaranteed:input.guaranteed,
             untilTarget:input.untilTarget,
+            staged:input.staged,
             ...(typeof input.maxDistanceKm==='number'&&Number.isFinite(input.maxDistanceKm)&&input.maxDistanceKm>0?{maxDistanceMetres:input.maxDistanceKm*1000}:{}),
             candidates:allCities
           }
@@ -1866,7 +1869,8 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
           ...(plan.guaranteed?{guaranteed:true}:{}),
           sectorMetres:plan.sectorMetres,
           frontDistanceKm:plan.frontDistanceKm,
-          maxFrontDistanceKm:plan.maxFrontDistanceKm
+          maxFrontDistanceKm:plan.maxFrontDistanceKm,
+          ...(plan.cityWaypoints?{cityWaypoints:plan.cityWaypoints}:{})
         };
       },
       async planPincer(input:{point:[number,number];side?:'red'|'blue';pressure?:number;duration?:number}){

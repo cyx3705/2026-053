@@ -26,6 +26,7 @@ export interface CityAdvancePlan {
  sectorMetres:number;
  frontDistanceKm:number;
  maxFrontDistanceKm:number;
+ cityWaypoints?:Point[];
 }
 /** The editable script command emitted by a city pick or a director's cityAdvances entry. */
 export function cityPressureOrder(plan:CityAdvancePlan){
@@ -36,6 +37,7 @@ export function cityPressureOrder(plan:CityAdvancePlan){
   ...(plan.guaranteed?{guaranteed:true}:{}),
   sectorMetres:plan.sectorMetres,
   cityPush:true as const,
+  ...(plan.cityWaypoints?{cityWaypoints:plan.cityWaypoints}:{}),
   caption:`向${plan.city.zhName||plan.city.name}周围施压推进`
  } satisfies Omit<BattleOrderEntry,'id'|'time'>;
 }
@@ -72,7 +74,7 @@ export interface DirectorController {
  rewindTo(time:number,config:FrameConfig):Promise<BattleTelemetry>;
  trimCurrentReplay?(time:number,config:FrameConfig):Promise<BattleTelemetry|null>;
  issueOrders(orders:BattleOrderEntry[],config:FrameConfig):Promise<{telemetry:BattleTelemetry;resolvedCount:number}>;
- planCityAdvance?(input:{city:string;pickedWorld?:Point;side?:'red'|'blue';duration?:number;pressure?:number;maxDistanceKm?:number;allowDistant?:boolean;guaranteed?:boolean;untilTarget?:boolean}):Promise<CityAdvancePlan>;
+ planCityAdvance?(input:{city:string;pickedWorld?:Point;side?:'red'|'blue';duration?:number;pressure?:number;maxDistanceKm?:number;allowDistant?:boolean;guaranteed?:boolean;untilTarget?:boolean;staged?:boolean}):Promise<CityAdvancePlan>;
  planPincer?(input:{point:Point;side?:'red'|'blue';pressure?:number;duration?:number}):Promise<{side:'red'|'blue';actor:string;target:Point;pressure:number;duration:number;items:Array<{point:Point;target:Point;startOffset:number;duration:number;pressure:number}>}>;
  applyDynamics(dynamics:NonNullable<DirectorAdvance['dynamics']>):Promise<BattleTelemetry>;
  writeSituation(entry:BattleSituationEntry|BattleSituationEntry[],config?:FrameConfig):Promise<BattleTelemetry>;

@@ -42,7 +42,7 @@ const coastIndexes=new WeakMap<typeof apiFetch,Promise<ReturnType<typeof indexCo
 function loadCoastIndex(fetcher:typeof apiFetch){
  let pending=coastIndexes.get(fetcher);
  if(!pending){
-  pending=fetcher('/water-coast.bin').then(async res=>{
+  pending=fetcher('/_engine/water/coast.bin').then(async res=>{
    if(!res.ok)throw Error('无法读取包围圈判定所需的海岸线数据');
    return indexCoast(new DataView(await res.arrayBuffer()));
   }).catch(error=>{coastIndexes.delete(fetcher);throw error;});
