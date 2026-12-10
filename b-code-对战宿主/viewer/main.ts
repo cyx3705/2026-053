@@ -119,21 +119,21 @@ function historicalMapYear(s:MapState=state):number|null{
  return isHistoricalActive(s)?s.regionYear:null;
 }
 function mapCityYear(s:MapState=state){
- return historicalMapYear(s);
+ return historicalMapYear(s)??2000;
 }
-async function loadMapCities(force=false){
+async function loadMapCities(){
  const year=mapCityYear();
- if(year!==null&&!historicalCitiesAvailable){
+ if(year<2000&&!historicalCitiesAvailable){
   text.cityStatus='历史城市场未准备，请运行 prepareHistoricalCities';
   return;
  }
- if(force||year!==null||cities.historicalYear!==null||state.cities){
+ if(year<2000||cities.historicalYear!==null||state.cities||combatLayer.pickingCity){
   await cities.setHistoricalYear(year).catch(()=>{});
  }
 }
 async function preloadMapCities(year:number|null,signal?:AbortSignal){
- if(year!==null&&!historicalCitiesAvailable)return;
- if(state.cities)await cities.preloadHistoricalYear(year,signal).catch(()=>{});
+ if(year!==null&&year<2000&&!historicalCitiesAvailable)return;
+ if(state.cities)await cities.preloadHistoricalYear(year??2000,signal).catch(()=>{});
 }
 function mapCameraInteracting(now=performance.now()){
  return !!(state.drag||inputController?.isPinching()||globeLastTick!==null||now<wheelUntil);
@@ -183,7 +183,7 @@ function seekMapYear(key:'regionYear'|'regionTimeline',value:number|boolean,play
   if(year!==null&&previous===null){
    state.borders=true;
    keys.push('borders');
-   discardModernLineWait?.();
+   discardYear2000LineWait?.();
   }
   const cityFrame=loadMapCities();
   draw();
@@ -394,7 +394,7 @@ if(lineWorker)lineWorker.onfailure=error=>{
 if(!gpu)state.contourDetail=false;
 let drawingFrame=false, redrawPending=false;
 let waitingForLinesSince=0;
-let discardModernLineWait:(()=>void)|undefined;
+let discardYear2000LineWait:(()=>void)|undefined;
 let repaintPresentedFront:(()=>void)|undefined;
 function draw(){
 
@@ -574,7 +574,7 @@ async function drawMapFrame(now:number){
  const {width:w,height:h,frame:f}=frameState;
  const year=historicalMapYear(frameState);
  const showCountryFill=frameState.dataset==='europe'&&!frameState.frontfieldOverlay&&!!combatLayer.data&&
-  combatLayer.historicalYear===year&&(frameState.combatVisible||(year!==null&&!!frameState.borders));
+  combatLayer.historicalYear===(year??2000)&&(frameState.combatVisible||(year!==null&&!!frameState.borders));
  frameState.regionBorderOverlay=frameState.liveComposite&&hasWebglLines&&regionTime(frameState).year>=HISTORICAL_ADMIN_FIRST_YEAR&&
   (showCountryFill&&frameState.combatVisible&&!!combatLayer.countryGPU);
  if(!renderMode)gpu?.loadTerrainViewport(frameCamera,frameState);
@@ -594,13 +594,13 @@ async function drawMapFrame(now:number){
   const countryCanvas=combatLayer.countryGPU?.canvas;
   if(frameState.liveComposite&&!frameState.regionBorderOverlay&&year!==null&&showCountryFill&&!frameState.combatVisible&&countryCanvas&&!countryCanvas.isConnected){
    // Publish the first historical country frame immediately. The previous
-   // line bitmap may contain modern borders, so wait to reveal its replacement.
+   // line bitmap may contain the 2000 borders, so wait to reveal its replacement.
    firstHistoricalLines=lineFrame;
   }else{
    const obsolete=frameState.liveComposite&&year===null&&!frameState.combatVisible?
-    new Promise<boolean>(resolve=>{discardModernLineWait=()=>resolve(false);}):undefined;
+    new Promise<boolean>(resolve=>{discardYear2000LineWait=()=>resolve(false);}):undefined;
    const presented=await (obsolete?Promise.race([lineFrame,obsolete]):lineFrame);
-   discardModernLineWait=undefined;
+   discardYear2000LineWait=undefined;
    waitingForLinesSince=0;
    if(!presented)return;
   }
@@ -1105,7 +1105,7 @@ function openBattleMode(){
    const year=historicalMapYear();
    try{await combatLayer.loadDataset(year);}
    catch(error){if(seek===historicalSeek)throw error;}
-   if(seek===historicalSeek&&combatLayer.data&&combatLayer.historicalYear===year)return;
+   if(seek===historicalSeek&&combatLayer.data&&combatLayer.historicalYear===(year??2000))return;
   }
  };
  battleOpening=(async()=>{
@@ -1265,7 +1265,7 @@ function snapshot():ViewerSnapshot{
   combat:{active:!!state.combatActive,loaded:!!frontline?.scene,showcase:!!frontline?.scene?.showcase&&state.combatVisible,playing:frontline?.remote&&shared?.active?shared.advancing:!!frontline?.playing,time:front.time,duration:frontline?.scene?.scenario.duration??300,title:frontline?.scene?.title,participants:state.combatPair||frontline?.scene?.participants}};
 }
 const cityAtPointer=(clientX:number,clientY:number)=>{
- if(cities.historicalYear!==historicalMapYear())return;
+ if(cities.historicalYear!==mapCityYear())return;
  const bounds=canvas.getBoundingClientRect();
  return cities.cityAt(clientX-bounds.left,clientY-bounds.top);
 };
@@ -1368,7 +1368,7 @@ document.addEventListener('visibilitychange', () => {
  if (document.hidden) solarGaze.reset();
  else draw();
 });
-if(!renderMode&&state.cities&&!isHistoricalActive())void cities.load();
+if(!renderMode&&state.cities&&!isHistoricalActive())void loadMapCities();
 function wireSharedBattle(){
  if(!shared||!frontline)return;
  frontline.remoteOrders=async items=>{
@@ -1440,7 +1440,7 @@ async function mountBattle(host:VideoHost){
    const iso=data.countryCodes&&Object.hasOwn(data.countryCodes,id)?data.countryCodes[id]:undefined;
    return combatLayer.get(alias??iso??id)?.id;
   },
-  ()=>[...(cities.data?.cities||[]),...(cities.minorData||[])]
+  ()=>[...(cities.data?.cities||[]),...(cities.minorData||[])].map(city=>cities.namedCity(city))
  );
  combatLayer.diplomacy=new battleCode.MapDiplomacy(combatLayer,arbitration,()=>frontline.clockAt(frontline.time),()=>draw(),()=>{
   if(shared?.active){void shared.edit('play').catch(e=>{combatLayer.error=e.message;combatLayer.update();});}

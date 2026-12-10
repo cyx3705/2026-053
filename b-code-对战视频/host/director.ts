@@ -1,5 +1,5 @@
 import {COUNTRY_ALIASES,ISO_COUNTRY_META} from '../../b-code-对战宿主/src/country-names.js';
-import {cityAttackOrder,countryColorChronicle,type CountryColorInput} from '../contracts/director.js';
+import {cityAttackOrder,countryColorChronicle,CITY_EVENT_WINDOW_SECONDS,DIRECTOR_ROUND_SECONDS,MAX_CITY_EVENT_GAP_SECONDS,MAX_CITY_EVENTS_PER_WINDOW,MIN_AI_CITY_TARGETS,type CountryColorInput} from '../contracts/director.js';
 import {allianceChanges,applyAllianceChanges,closedDraft,finishedFactionTransition,finishedTreaty,inSettlementTheater,type WarFactions,settlementEnd,settlementSubject,statusQuoPreview,type AreaSelection,type ArbitrationCandidate,type ArbitrationCommand,type ArbitrationCountyListResult,type ArbitrationState,type ParcelEdit,type FactionSide,type FactionTransition,type Settlement} from '../contracts/settlement.js';
 import {launchRenderBrowser,type Browser,type Page} from '../../b-code-对战宿主/src/render-browser.js';
 import {randomUUID} from 'node:crypto';
@@ -330,7 +330,7 @@ function computeBattleGuidance(tel:BattleTelemetry,_duration:number):BattleGuida
    '使用 nomos_attack_city 进攻战区内的城市。推进分阶段执行，地图显示当前阶段的阵营箭头，攻占目标后停止。',
    '仅需在 commands 或 pressures 中填写本轮需要施压的 R*/B*/ER*/EB* 锚点，未提及的锚点默认 0（不推进）；也可填 0 显式确认不动。',
    '战线施压（commands / pressures）只做推演、不再自动生成「战线推进 / 口袋合围」等默认字样；地图烘焙字样只能由模型通过 commands[].event、events 或 nomos_write_situation 主动指定具体战况短句。',
-   '每轮可合批写入 2–3 条事件，未指定时间时相隔 0.5 秒。只写一条时默认提前停步，便于下一轮接上。显式 stepMode="next_event" 仍推进到最近结束点。',
+   '一次城市进攻推进20秒。至少填写三座不同城市，每座可用 delaySeconds 指定本轮内的开始秒数，省略时立即下令。',
    '每条连续战线（及孤立起义口袋）按自身跨度独立缩放推进尺度与作用半径：小口袋维持精细小尺度，大跨度主战线自动放大；支持直接对远端孤立口袋传入 world 坐标与 side 发起 push / pincer 扩张。'
   ]
  };
@@ -1197,6 +1197,30 @@ function rosterCountryId(country:string){
     await this.persistDraft();
     const imageBase64=params.includeImage===true?await this.grabScreenshot(page):'';
     return{id:entry.id,time:entry.time,telemetry,codeDelta:formatChronicleStatement(entry),imageBase64};
+   });
+  }
+  async renameCity(params:{city:string;newName:string}){
+   return this.runLocked(async()=>{
+    if(!this.script||!this.telemetry)throw Error('请先开始推演');
+    const city=typeof params?.city==='string'?params.city.trim():'';
+    const newName=typeof params?.newName==='string'?params.newName.trim():'';
+    if(!city||!newName)throw Error('请填写当前城市名和新名称');
+    const page=await this.ensureSession();
+    const target=await page.evaluate(name=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.lookupCity(name),city);
+    const time=this.telemetry.time;
+    if(target.name===newName)return {city:target.name,newName,time,changed:false};
+    const entry:BattleChronicleEvent={
+     id:'city-name-'+String(++this.seq).padStart(8,'0'),
+     time,kind:'custom',title:`${target.name} 更名为 ${newName}`,
+     point:[Math.round(target.x),Math.round(target.y)],
+     cityRename:[target.originalName||target.name,newName]
+    };
+    const fc={...this.frameConfig(false),renderSurface:false};
+    this.telemetry=await page.evaluate(({e,c})=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.writeChronicle(e,c),{e:entry,c:fc});
+    (this.script.chronicles??=[]).push(entry);
+    sortBattleScript(this.script);
+    await this.persistDraft();
+    return {city:target.name,newName,time,changed:true};
    });
   }
  private url='';
@@ -2310,16 +2334,13 @@ function rosterCountryId(country:string){
    text?:string;
    delaySeconds?:number;
   }>;
-  advanceSeconds?:number;
   autoRebase?:boolean;
- }){
+ },minimumTargets=MIN_AI_CITY_TARGETS){
   return this.runLocked(async()=>{
    if(!this.script||!this.telemetry)throw Error('No active battle. Call nomos_start_battle first.');
    if(this.arbitrationSession||this.script.settlement)throw Error('当前战局已经停战');
-   if(!Array.isArray(params?.attacks)||!params.attacks.length)throw Error('请至少指定一个要进攻的城市 (attacks)');
-   const advanceSec=params.advanceSeconds??6;
-   if(!Number.isFinite(advanceSec)||advanceSec<0||advanceSec>60)throw Error('advanceSeconds 须为 0..60 秒');
-   const page=await this.ensureSession();
+   if(!Array.isArray(params?.attacks)||params.attacks.length<minimumTargets)throw Error(`请至少指定 ${minimumTargets} 座不同的城市`);
+   if('advanceSeconds' in params)throw Error('城市进攻每轮固定推进 20 秒');
    const baseTel=this.telemetry;
    const t=baseTel.time;
    const hasWarFactions=Boolean((baseTel.factions?.red?.length&&baseTel.factions?.blue?.length)||(!baseTel.factions&&baseTel.participants.length>=2));
@@ -2331,36 +2352,72 @@ function rosterCountryId(country:string){
     throw Error('当前为战前和平阶段（尚未开战），请先通过 nomos_switch_faction(action="assign", red, blue) 宣布开战后再进攻城市。');
    }
 
-   let localSeq=this.seq;
-   const resolvedEntries:BattleOrderEntry[]=[];
-   const resolvedEvents:BattleSituationEntry[]=[];
-   const implicitEventCounts=new Map<number,number>();
-   const nextEventId=()=>'sit-'+(++localSeq);
-
-   for(const atk of params.attacks){
+   let implicitEventCount=0;
+   const scheduled=params.attacks.map(atk=>{
     if(!atk||typeof atk.city!=='string'||!atk.city.trim())throw Error('attacks[].city 不能为空');
     if(atk.pickedWorld!==undefined&&(!Array.isArray(atk.pickedWorld)||atk.pickedWorld.length!==2||
      !atk.pickedWorld.every(n=>Number.isFinite(n)&&Math.abs(n)<=2.1e7)))throw Error('无效的城市位置');
     assertModelEventContent(atk.title,atk.text);
+    const delay=atk.delaySeconds??0;
+    if(!Number.isFinite(delay)||delay<0||delay>=DIRECTOR_ROUND_SECONDS)throw Error('delaySeconds 是轮内开始秒数，须大于等于 0、小于 20');
+    const eventOffset=atk.delaySeconds===undefined?defaultRoundEventOffset(implicitEventCount++):delay;
+    return {atk,delay,eventOffset};
+   });
+   const byEventTime=scheduled.slice().sort((a,b)=>a.eventOffset-b.eventOffset);
+   for(let last=MAX_CITY_EVENTS_PER_WINDOW;last<byEventTime.length;last++){
+    const first=last-MAX_CITY_EVENTS_PER_WINDOW;
+    if(byEventTime[last].eventOffset-byEventTime[first].eventOffset>=CITY_EVENT_WINDOW_SECONDS-1e-6)continue;
+    const crowded=byEventTime.slice(first,last+1)
+     .map(({atk,eventOffset})=>`${atk.city.trim()}（+${Number(eventOffset.toFixed(2))}秒）`).join('、');
+    throw Error(`战报时间过于集中：任意连续 ${CITY_EVENT_WINDOW_SECONDS} 秒最多开始 ${MAX_CITY_EVENTS_PER_WINDOW} 个战报。本轮冲突：${crowded}。请用 delaySeconds 错开开始时间后重试。`);
+   }
+   if(minimumTargets>=MIN_AI_CITY_TARGETS){
+    const roundEnd=Math.min(t+DIRECTOR_ROUND_SECONDS,baseTel.duration);
+    const eventTimes=byEventTime.map(({eventOffset})=>t+eventOffset).filter(time=>time<=roundEnd);
+    let lastBeforeRound:number|undefined;
+    for(const {time} of [...this.script.situations,...(this.script.chronicles??[])]){
+     if(time<t)lastBeforeRound=Math.max(lastBeforeRound??time,time);
+     else if(time<=roundEnd)eventTimes.push(time);
+    }
+    eventTimes.push(roundEnd);
+    eventTimes.sort((a,b)=>a-b);
+    let previous=lastBeforeRound===undefined?t:Math.max(t-MAX_CITY_EVENT_GAP_SECONDS,lastBeforeRound);
+    for(const time of eventTimes){
+     if(time-previous>MAX_CITY_EVENT_GAP_SECONDS+1e-6){
+      const from=Number((Math.max(t,previous)-t).toFixed(2));
+      const to=Number((time-t).toFixed(2));
+      const available=Number((previous+MAX_CITY_EVENT_GAP_SECONDS-t).toFixed(2));
+      const earliestToCloseGap=Number(Math.max(0,time-MAX_CITY_EVENT_GAP_SECONDS-t).toFixed(2));
+      const hint=earliestToCloseGap<=available
+       ?`可在轮内 +${earliestToCloseGap} 至 +${available} 秒之间插入战报`
+       :`请从轮内 +${available} 秒或更早开始补充战报`;
+      throw Error(`战报空档超限：相邻事件最多间隔 ${MAX_CITY_EVENT_GAP_SECONDS} 秒。轮内 +${from} 至 +${to} 秒有空档，${hint}。`);
+     }
+     previous=time;
+    }
+   }
+
+   const page=await this.ensureSession();
+   let localSeq=this.seq;
+   const resolvedEntries:BattleOrderEntry[]=[];
+   const resolvedEvents:BattleSituationEntry[]=[];
+   const targetCities=new Set<string>();
+   const nextEventId=()=>'sit-'+(++localSeq);
+
+   for(const {atk,delay,eventOffset} of scheduled){
     const plan=await page.evaluate(arg=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.planCityAttack(arg),
      {city:atk.city.trim(),side:atk.side,pickedWorld:atk.pickedWorld});
-    const delay=Math.max(0,atk.delaySeconds??0);
-    const cmdTime=Math.max(t,t+delay);
+    targetCities.add(plan.city.world.join(','));
+    const cmdTime=t+delay;
     const entry:BattleOrderEntry={...cityAttackOrder(plan),id:'ord-'+(++localSeq),time:cmdTime};
     resolvedEntries.push(entry);
 
-    let sitTime=cmdTime;
-    if(atk.delaySeconds===undefined){
-     const index=implicitEventCounts.get(cmdTime)??0;
-     implicitEventCounts.set(cmdTime,index+1);
-     sitTime=cmdTime+defaultRoundEventOffset(index);
-    }
     resolvedEvents.push(this.situationEntry({
      title:atk.title,
      text:atk.text??'',
      side:plan.side
     },baseTel,nextEventId,{
-     time:sitTime,
+     time:t+eventOffset,
      point:plan.city.world,
      side:plan.side,
      orderId:entry.id,
@@ -2368,8 +2425,8 @@ function rosterCountryId(country:string){
     }));
    }
 
-   const maxDur=this.script.settlement?this.script.meta.duration:Infinity;
-   const targetTime=Math.min(maxDur,t+advanceSec);
+   if(targetCities.size<minimumTargets)throw Error(`请至少指定 ${minimumTargets} 座不同的城市`);
+   const targetTime=t+DIRECTOR_ROUND_SECONDS;
    await this.saveRound(page);
    const fc={...this.frameConfig(false),renderSurface:false};
    const result=await page.evaluate(async({step,c})=>(window as unknown as {nomosRender:RenderAPI}).nomosRender.battle!.advance(step,c),{
@@ -2837,7 +2894,7 @@ function rosterCountryId(country:string){
   });
  }
 
- async stepOrSeek(params:{previewWidth?:number;advanceSeconds?:number;stepMode?:'next_event'|'fixed';advanceToNextEvent?:boolean;allowZeroEvents?:boolean;seekTo?:number;rewindTo?:number;overlay?:boolean;showArrows?:boolean;includeImage?:boolean;imageFormat?:'jpeg'|'png'}){
+ async stepOrSeek(params:{previewWidth?:number;allowZeroEvents?:boolean;seekTo?:number;rewindTo?:number;overlay?:boolean;showArrows?:boolean;includeImage?:boolean;imageFormat?:'jpeg'|'png'}){
   return this.runLocked(async()=>{
    if(!this.script||!this.telemetry)throw Error('No active battle. Call nomos_start_battle first.');
    const page=await this.ensureSession();
@@ -2869,10 +2926,9 @@ function rosterCountryId(country:string){
     this.directedThrough=telemetry.time;
     this.pressurePlan=undefined;
    }else{
-    const useNext=params.advanceToNextEvent===true||params.stepMode==='next_event'||(params.seekTo===undefined&&params.advanceSeconds===undefined);
-    const target=timelineTarget(this.script.situations,prevTime,maxDur,
-     params.seekTo!==undefined?Math.max(0,params.seekTo):prevTime+(params.advanceSeconds??10),
-     useNext&&params.seekTo===undefined?'next_event':'fixed',params.allowZeroEvents);
+    const target=params.seekTo!==undefined
+     ?timelineTarget(this.script.situations,prevTime,maxDur,Math.max(0,params.seekTo),'fixed',params.allowZeroEvents)
+     :Math.min(maxDur,prevTime+DIRECTOR_ROUND_SECONDS);
     if(target>prevTime)await this.saveRound(page);
     if(target<prevTime&&!this.canSeekCurrentEpoch(this.script,target,prevTime)){
      ({telemetry,entry:restored}=await this.restartReplay(page,this.script,target,fc));

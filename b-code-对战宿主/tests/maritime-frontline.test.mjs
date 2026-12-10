@@ -79,7 +79,6 @@ test('maritime coalition builds active sea theater, preserves islands, and isola
  const coastBuf=buildCoastBin([redMain,redIsland,blueMain,neutralNorth]);
  const mockFetcher=async(url)=>{
   if(url==='/_engine/water/coast.bin')return new Response(coastBuf,{status:200});
-  if(url==='/_engine/cities/global')return new Response(JSON.stringify({cities:[]}),{status:200});
   if(url.includes('/cities'))return new Response(JSON.stringify({crs:'EPSG:3857',cities:[]}),{status:200});
   return new Response('[]',{status:200});
  };

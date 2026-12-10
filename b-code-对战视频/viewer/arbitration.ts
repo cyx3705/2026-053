@@ -1,4 +1,4 @@
-import {resolveCityCapital,resolveSplitTemporaryCapital} from './combat-builder.js';
+import {resolveCoastalCityCapital,resolveSplitTemporaryCapital} from './combat-builder.js';
 import {battleToolGroups} from '../contracts/tool-groups.js';
 import {allianceChanges,applyAllianceChanges,closedDraft,finishedFactionTransition,finishedTreaty,directAnnexSequence,mergeCountriesSequence,settlementEnd,settlementSubject} from '../contracts/settlement.js';
 import type {AreaSelection,ArbitrationCandidate,ArbitrationCommand,ArbitrationState,FactionSide,FactionTransition,MergeEntitySpec,Settlement,SplitEntitySpec,WarFactions} from '../contracts/settlement.js';
@@ -482,7 +482,7 @@ export class Arbitration {
    });
    const citiesList=this.citiesResolver?.()??(this.front.scene as any)?.cities??[];
    const splitCapital=cmd.capital
-    ?resolveCityCapital(geometry.countryBorders?.[newId],citiesList,cmd.capital)
+    ?await resolveCoastalCityCapital(geometry.countryBorders?.[newId],citiesList,cmd.capital)
     :resolveSplitTemporaryCapital(geometry.countryBorders?.[newId],citiesList,cmd.regions,newName);
    const split:SplitEntitySpec={id:newId,name:newName,parentCountry:country,parentCode:code,side,direction,...(splitCapital?{capital:splitCapital}:{})};
    let splitRemain:SplitEntitySpec|undefined;
@@ -492,7 +492,7 @@ export class Arbitration {
     if(countryBorders[country])countryBorders[remId]=countryBorders[country];
     affectedIds.push(remId);
     const remCap=cmd.remainCapital
-     ?resolveCityCapital(countryBorders[remId],citiesList,cmd.remainCapital)
+     ?await resolveCoastalCityCapital(countryBorders[remId],citiesList,cmd.remainCapital)
      :resolveSplitTemporaryCapital(countryBorders[remId],citiesList,undefined,remName);
     splitRemain={id:remId,name:remName,parentCountry:country,parentCode:code,side:remSide,...(remCap?{capital:remCap}:{})};
    }
@@ -548,8 +548,9 @@ export class Arbitration {
    const cur=clock.activeFactions;
    const curSide:FactionSide=cur.red.includes(country)?'red':cur.blue.includes(country)?'blue':'neutral';
    const citiesList=this.citiesResolver?.()??(this.front.scene as any)?.cities??[];
-   const polys=this.baseBordersAt?.(tNow)?.[country];
-   const cap=resolveCityCapital(polys,citiesList,cmd.city);
+   const borders=this.baseBordersAt?.(tNow)??{};
+   const foreign=Object.entries(borders).filter(([id])=>id!==country).map(([,polys])=>polys);
+   const cap=await resolveCoastalCityCapital(borders[country],citiesList,cmd.city,foreign);
    const zhCountry=clock.splitEntities[country]?.name||COUNTRY_ZH_NAMES[country]||country;
    const tr:FactionTransition={
     id:`tr-cap-${country.replace(/[^a-zA-Z0-9_-]/g,'')||'state'}-${Date.now().toString(36)}`,

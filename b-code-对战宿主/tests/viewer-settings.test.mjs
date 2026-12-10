@@ -335,15 +335,14 @@ test('GATE: director and MCP always use frontend viewer settings for frontFieldS
    const src=String(fn);
    if(src.includes('sharedMap'))return {field:'{}'};
    if(src.includes('planCityAttack'))return {
-    city:{name:'Poznan',zhName:'波兹南',world:[1880000,6870000]},
-    side:'red',actor:'Germany',point:[1650000,6850000],sectorMetres:65000,cityAttackLayout:[60000,24000]
+    city:{name:arg.city,world:[{Berlin:1500000,Guben:1635903,Poznan:1880000}[arg.city],6870000]},
+    side:'red',actor:'Germany',point:[1650000,6850000]
    };
    if(arg?.step){
     director.telemetry={...(director.telemetry||baseTel),time:arg.step.to};
     return {telemetry:director.telemetry,resolvedCount:arg.step.orders.length};
    }
-   director.telemetry={...baseTel};
-   return baseTel;
+   return director.telemetry??baseTel;
   },
   locator:()=>({boundingBox:async()=>({width:1,height:1,x:0,y:0}),async screenshot(){return png;}})
  };
@@ -361,11 +360,16 @@ test('GATE: director and MCP always use frontend viewer settings for frontFieldS
  assert.equal(startReply.content.some(c=>c.type==='image'),false,'nomos_start_battle must not return screenshots');
  assert.deepEqual(director.script.initialDynamics,frontendDynamics,'startBattle must use frontend persisted dynamics and ignore custom overrides');
 
- const atkReply=await mcp.callTool('nomos_attack_city',{
-  attacks:[{city:'Poznan',title:'德军挺进波兹南'}],
-  advanceSeconds:0
- });
+ const attacks=[{city:'Berlin',title:'波兰向柏林推进'},{city:'Guben',title:'德国向古本推进',delaySeconds:7},{city:'Poznan',title:'德国向波兹南推进',delaySeconds:15}];
+ await assert.rejects(mcp.callTool('nomos_attack_city',{attacks:attacks.slice(0,2)}),/3 座不同/);
+ await assert.rejects(mcp.callTool('nomos_attack_city',{attacks:[attacks[0],attacks[1],attacks[0]]}),/3 座不同/);
+ await assert.rejects(mcp.callTool('nomos_attack_city',{attacks:[...attacks,{...attacks[0],delaySeconds:20}]}),/小于 20/);
+ const atkReply=await mcp.callTool('nomos_attack_city',{attacks});
+ assert.equal(director.telemetry.time,20);
+ assert.deepEqual(director.script.orders.map(o=>o.time),[0,7,15]);
  assert.equal(atkReply.content.some(c=>c.type==='image'),false,'nomos_attack_city must not return screenshots');
+ assert.equal(director.script.orders.at(-1).cityPush,true);
+ assert.equal('cityAttackLayout' in director.script.orders.at(-1),false);
  assert.deepEqual(director.script.situations.at(-1).point,[1880000,6870000],'situation must anchor exactly to target city coordinates');
  assert.equal(director.script.dynamicsChanges.length,0,'attackCities must not inject dynamicsChanges overriding frontend settings');
 });

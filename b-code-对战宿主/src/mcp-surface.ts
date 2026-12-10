@@ -84,7 +84,7 @@ export class UnifiedNomosMcp {
   this.builtinContexts=new Map<ToolModule,ToolContext>(
    [[hostModule,hostContext],[battleModule,battleContext]],
   );
-  if(opts.hostUrl&&opts.tasks)this.live=new LiveSession(opts.hostUrl,this.director,(name,args)=>this.callTool(name,args),(tel,mode)=>summarizeTelemetry(tel,{includeAnchorLocations:true,compactStep:mode==='step',compactCommands:mode==='commands',orderReceipt:mode==='commands'||mode==='verboseCommands'}));
+  if(opts.hostUrl&&opts.tasks)this.live=new LiveSession(opts.hostUrl,this.director,(name,args)=>this.callTool(name,args),summarizeTelemetry);
  }
 
  private async resolveLiveServer():Promise<{mode:'local-tasks';tasks:Tasks;url:string}|{mode:'remote-http';url:string}>{

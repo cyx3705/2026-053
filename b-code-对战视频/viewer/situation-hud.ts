@@ -168,18 +168,17 @@ export function computeTheaterMeterPerDesignPx(sceneBounds?: Bounds | null, fall
   return clamp(Math.max((bw * 1.18) / 1920, (bh * 1.18) / 1080), 60, 12_000);
 }
 
-let lastCitySources: [unknown, unknown, unknown] | null = null;
+let lastCitySources: [unknown, unknown] | null = null;
 let lastCollectedCities: WorldCityObstacle[] = [];
 
 /** Collects static/theater-wide world cities deterministically (excluding zoom-transient minor tiles). */
 export function collectWorldCities(citiesObj: any, scene?: any): WorldCityObstacle[] {
   const eu = citiesObj?.data?.cities;
-  const gl = citiesObj?.globalData;
   const sc = scene?.cities;
-  if (lastCitySources && lastCitySources[0] === eu && lastCitySources[1] === gl && lastCitySources[2] === sc) {
+  if (lastCitySources && lastCitySources[0] === eu && lastCitySources[1] === sc) {
     return lastCollectedCities;
   }
-  const rawLists = [eu, gl, sc];
+  const rawLists = [eu, sc];
   const out: WorldCityObstacle[] = [];
   const seen = new Set<string>();
   for (const list of rawLists) {
@@ -199,7 +198,7 @@ export function collectWorldCities(citiesObj: any, scene?: any): WorldCityObstac
       });
     }
   }
-  lastCitySources = [eu, gl, sc];
+  lastCitySources = [eu, sc];
   lastCollectedCities = out;
   return out;
 }

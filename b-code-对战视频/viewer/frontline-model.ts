@@ -122,7 +122,7 @@ class FrontModel{
  declare snapshots: Map<number,GridSnapshot>;
  declare spatial: Float32Array[];
  declare citySpatial: ({cos:number;sin:number;spatial:Float32Array}[]|null)[];
- private cityAttacks=new Map<number,{branches:CityAttackBranch[];retryAt:number;cityReached:boolean}>();
+ private cityAttacks=new Map<number,{branches:CityAttackBranch[];retryAt:number}>();
  private cityAttackScopes=new Map<number,Uint8Array>();
  private cityAttackHolds:{hold:CityAttackHold;corridor:CityAttackRoute['corridor']}[]=[];
  declare tick: number;
@@ -860,12 +860,13 @@ class FrontModel{
   }
   void stepW;
  }
- private isTargetCaptured(tx:number,ty:number,actor:number):boolean{
+ private isTargetCaptured(tx:number,ty:number,actor:number,cityOwnership=false):boolean{
   const m=this.data,b=m.bounds;
   const gx=Math.max(0,Math.min(this.w-1,Math.round((tx-b[0])/(this.dx*m.metric))));
   const gy=Math.max(0,Math.min(this.h-1,Math.round((b[3]-ty)/(this.dy*m.metric))));
   const idx=gy*this.w+gx;
   if(this.domain[idx]){
+   if(cityOwnership)return (this.phi[idx]<0)===(actor>0);
    return actor<0?this.phi[idx]>0.05:this.phi[idx]<-0.05;
   }
   // If target point sits slightly on coast/outside domain, check immediate 2-cell ring.
@@ -893,6 +894,7 @@ class FrontModel{
  }
  private cityRoute(c:Drive,path:CityAttackPath,scope?:Uint8Array):CityAttackRoute{
   const [launchX,launchY]=path.from,[x,y]=path.to;
+  if(path.detour)scope=undefined;
   const corridor=this.cityAttackCorridor({...c,launchX,launchY,x,y},path.coverageMetres,scope);
   const route:CityAttackRoute={path,corridor};
   const {bounds:b,metric}=this.data,sx=this.dx*metric,sy=this.dy*metric;
@@ -904,8 +906,8 @@ class FrontModel{
    const gy=Math.round((b[3]-launchY-corridor.sin*travel)/sy);
    if(gx<0||gx>=this.w||gy<0||gy>=this.h)break;
    const idx=gy*this.w+gx;
-   if(scope&&!scope[idx])break;
-   if(!this.domain[idx]||this.sea?.[idx])waterAt??=travel;
+   if(!this.domain[idx]||(scope&&!scope[idx]))break;
+   if(this.sea?.[idx])waterAt??=travel;
    else if(waterAt!==undefined){
     const speed=Math.max(2500,c.pressureGroundMetresPerSecond)*metric*.65;
     route.landing={idx,gx,gy,time:path.start+(travel-waterAt)/speed};
@@ -915,16 +917,16 @@ class FrontModel{
   return route;
  }
  private captureCityAttacks():NonNullable<GridSnapshot['cityAttacks']>{
-  return Array.from(this.cityAttacks,([index,{branches,retryAt,cityReached}])=>[
-   index,{retryAt,cityReached,branches:branches.map(({route,...branch})=>({...branch,active:!!route}))}
+  return Array.from(this.cityAttacks,([index,{branches,retryAt}])=>[
+   index,{retryAt,branches:branches.map(({route,...branch})=>({...branch,active:!!route}))}
   ]);
  }
  private restoreCityAttacks(saved:GridSnapshot['cityAttacks']){
   this.cityAttacks.clear();
-  for(const [index,{branches,retryAt,cityReached}] of saved??[]){
+  for(const [index,{branches,retryAt}] of saved??[]){
    const drive=this.data.drives[index];
    if(drive?.cityAttack)this.cityAttacks.set(index,{
-    retryAt,cityReached,
+    retryAt,
     branches:branches.map(({active,...branch})=>active?{...branch,route:this.cityRoute(drive,branch.path,this.cityAttackScopes.get(index))}:branch)
    });
   }
@@ -949,27 +951,26 @@ class FrontModel{
   }
   for(const [j,state] of this.cityAttacks){
    const c=this.data.drives[j],actor=this.driveActor[j];
-   const cityReached=state.cityReached||this.isTargetCaptured(c.x,c.y,actor);
+   const cityReached=this.isTargetCaptured(c.x,c.y,actor,true);
    const branches:CityAttackBranch[]=[];
    for(const branch of state.branches){
     const {path,route}=branch;
-    const goal=branch.goal??(cityReached?path.to:undefined);
     const atTip=this.isTargetCaptured(...path.to,actor);
-    const atGoal=goal&&this.isTargetCaptured(...goal,actor);
-    if(route&&time>=path.start&&(atTip||atGoal)){
+    const atGoal=branch.goal&&this.isTargetCaptured(...branch.goal,actor);
+    if(route&&time>=path.start&&(cityReached||atTip||atGoal)){
      const pressure=this.driveWeightsBuf[j]||c.pressureGroundMetresPerSecond;
      this.cityAttackHolds.push({hold:{driveIndex:j,path,completedAt:time,pressure},corridor:route.corridor});
     }
-    if(atGoal)continue;
+    if(cityReached||atGoal)continue;
     branches.push(atTip&&route
-     ?{...branch,route:undefined,anchor:path.to,goal,retryAt:Math.max(time,path.start)}
-     :{...branch,goal});
+     ?{...branch,route:undefined,anchor:path.to,retryAt:Math.max(time,path.start)}
+     :branch);
    }
-   if(!branches.length&&cityReached){
+   if(cityReached){
     this.driveCompletedAt[j]=time;
     this.cityAttacks.delete(j);
    }else{
-    this.cityAttacks.set(j,{...state,branches,cityReached});
+    this.cityAttacks.set(j,{...state,branches});
    }
   }
  }
@@ -979,7 +980,7 @@ class FrontModel{
    if(t>=c.start+c.duration){this.cityAttacks.delete(j);continue;}
    const actor=this.driveActor[j];
    let previous=this.cityAttacks.get(j);
-   if(this.cityAttackSuperseded(j,t)||(!previous&&this.isTargetCaptured(c.x,c.y,actor))){
+   if(this.cityAttackSuperseded(j,t)||(!previous&&this.isTargetCaptured(c.x,c.y,actor,true))){
     this.driveCompletedAt[j]=t;
     this.cityAttacks.delete(j);
     continue;
@@ -994,7 +995,7 @@ class FrontModel{
      const path={...points,start:t+launchDelay};
      branches.push({goal,path,retryAt:path.start+4,route:this.cityRoute(c,path,planner.scope)});
     }
-    previous={branches,retryAt:t+1,cityReached:previous?.cityReached??false};
+    previous={branches,retryAt:t+1};
     this.cityAttacks.set(j,previous);
    }
    if(!previous?.branches.length)continue;

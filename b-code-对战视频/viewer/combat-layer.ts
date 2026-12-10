@@ -8,7 +8,7 @@ import type {PackedCountries} from '../../../2026-052-NomosCore/b-code-图引擎
 import type {CountryFillGPU} from '../../../2026-052-NomosCore/b-code-图引擎/src/country-fill-gpu.js';
 import type {HistoricalPreviewSnapshot,HistoricalViewportDetail} from '../../../2026-052-NomosCore/b-code-图引擎/src/country-assets.js';
 import {regionReference} from '../../../2026-052-NomosCore/b-code-图引擎/src/region-window.js';
-import {WorkerPool} from '../../../2026-052-NomosCore/b-code-图引擎/src/worker-pool.js';
+
 import {deferBackgroundUploads} from '../../../2026-052-NomosCore/b-code-图引擎/src/frame-upload.js';
 import {apiFetch} from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js';
 import {EARTH_R,MERCATOR_WORLD_WIDTH as worldWidth,wrapLon,type GlobeFrame} from '../../../2026-052-NomosCore/b-code-图引擎/src/globe.js';
@@ -263,9 +263,9 @@ export interface RecordHost{
  }
  private historicalDate?:string;
  async loadDataset(year:number|null,beforePublish?:(signal:AbortSignal)=>Promise<void>,date?:string|null,overview=false){
-  const normYear=year===null?null:Math.round(year);
-  const day=normYear===null?undefined:date===undefined&&normYear===this.historicalYear?this.historicalDate:date??undefined;
-  const targetReq=normYear===null?'modern':day?`date:${day}`:`year:${normYear}`;
+  const normYear=Math.round(year??2000);
+  const day=normYear>=2000?undefined:date===undefined&&normYear===this.historicalYear?this.historicalDate:date??undefined;
+  const targetReq=day?`date:${day}`:`year:${normYear}`;
   if(this.data&&this.datasetKey&&this.historicalYear===normYear&&this.historicalDate===day&&this.activeDatasetPromise===null&&
      (overview||this.historicalPreview?.data!==this.data)){
    return;
@@ -276,13 +276,13 @@ export interface RecordHost{
   this.loadAbort=ctrl;
   const task=(async()=>{
    const gpuReady=this.prewarmCountryGPU();
-   const {fetchCombatCountries,fetchHistoricalPreview,fetchPackedHistoricalCountries,fetchPackedModernCountries,mergePackedCountries,copyCountryMeshSlice,packCountryBatches,HistoricalViewportDetail}=await import('../../../2026-052-NomosCore/b-code-图引擎/src/country-assets.js');
+   const {fetchHistoricalPreview,fetchPackedHistoricalCountries,packCountryBatches,HistoricalViewportDetail}=await import('../../../2026-052-NomosCore/b-code-图引擎/src/country-assets.js');
    let data:any;
    let binBuffer:ArrayBuffer|null=null;
    let key=targetReq;
    let packed:PackedCountries|undefined;
    const cached=this.datasetCache.get(targetReq);
-   const preview=overview&&this.frameUploads&&normYear!==null
+   const preview=overview&&this.frameUploads&&normYear<2000
     ?await fetchHistoricalPreview(normYear,apiFetch,ctrl.signal,day,this.historicalPreview):undefined;
    if(preview){
     ({data,key}=preview);
@@ -290,10 +290,6 @@ export interface RecordHost{
     this.datasetCache.delete(targetReq);
     this.datasetCache.set(targetReq,cached);
     data=cached.data;binBuffer=cached.binBuffer;packed=cached.packed;
-   }else if(normYear===null){
-    if(this.frameUploads){({data,binBuffer,packed}=await fetchPackedModernCountries());}
-    else{({data,binBuffer}=await fetchCombatCountries());}
-    key='modern';
    }else{
     const res=await fetchPackedHistoricalCountries(normYear,apiFetch,ctrl.signal,day,this.datasetCache.size?key=>{
      const cached=this.datasetCache.get(key);
@@ -312,30 +308,10 @@ export interface RecordHost{
    try{
     if(seq!==this.loadSeq||ctrl.signal.aborted)return;
     if(!gpu||gpu.gl.isContextLost())throw Error('WebGL2 unavailable');
-    if(!packed&&!preview){
-     const list=data.countries||[];
-     if(binBuffer&&typeof Worker!=='undefined'&&list.length>=8&&normYear===null){
-      const packPool=new WorkerPool('/country-pack-worker.js',4,{type:'module'});
-      try{
-       const parts=Math.min(packPool.concurrency,list.length);
-       const step=Math.ceil(list.length/parts);
-       const jobs:Promise<{packed:PackedCountries}>[]=[];
-       for(let p=0;p<parts;p++){
-        const start=p*step,end=Math.min(list.length,start+step);
-        if(start>=end)break;
-        const {meshes,buffer}=copyCountryMeshSlice(list,start,end);
-        jobs.push(packPool.run<{packed:PackedCountries}>({meshes},[buffer]));
-       }
-       const results=await Promise.all(jobs);
-       packed=mergePackedCountries(results.map(r=>r.packed));
-      }finally{packPool.dispose();}
-     }else{
-      packed=packCountryBatches(list);
-     }
-    }
+    if(!packed&&!preview)packed=packCountryBatches(data.countries||[]);
     if(seq!==this.loadSeq||ctrl.signal.aborted)return;
     if(this.countryGPU!==gpu||this.datasetKey!==key){
-     const resume=this.frameUploads&&normYear!==null?deferBackgroundUploads():undefined;
+     const resume=this.frameUploads&&normYear<2000?deferBackgroundUploads():undefined;
      try{
       commit=preview?await gpu.stageHistorical(preview.meshes,ctrl.signal):
        this.frameUploads?await gpu.stagePacked(packed!,ctrl.signal):()=>gpu.initPacked(packed!);
@@ -426,13 +402,10 @@ export interface RecordHost{
   };
  }
  private async ensureBuildWorker(){
-  let binBuffer=this.binBuffer;
-  if(!this.data||(!binBuffer&&this.historicalYear===null)){
-   const {fetchCombatCountries}=await import('../../../2026-052-NomosCore/b-code-图引擎/src/country-assets.js');
-   binBuffer=(await fetchCombatCountries()).binBuffer;
-  }
+  if(!this.data)await this.loadDataset(2000);
+  const binBuffer=this.binBuffer;
   this.ensureCountryWorker();
-  const key=this.datasetKey||(this.historicalYear===null?'modern':`year:${this.historicalYear}`);
+  const key=this.datasetKey;
   if(this.workerInitialized&&this.workerDatasetKey===key){
    if(this.workerHistoricalYear!==this.historicalYear){
     this.workerHistoricalYear=this.historicalYear;
@@ -529,9 +502,10 @@ export interface RecordHost{
  private hitBands=new WeakMap<object,Map<number,Map<number,number[]>>>();
  baseCountryAt(x:number,y:number):string|undefined{
   const list=this.data.countries||[];
-  const start=this.historicalYear!==null?list.length-1:0;
-  const end=this.historicalYear!==null?-1:list.length;
-  const step=this.historicalYear!==null?-1:1;
+  const historical=(this.historicalYear??2000)<2000;
+  const start=historical?list.length-1:0;
+  const end=historical?-1:list.length;
+  const step=historical?-1:1;
   for(let idx=start;idx!==end;idx+=step){
    const c=list[idx];
    const box=c.bounds;if(x<box[0]||x>box[2]||y<box[1]||y>box[3])continue;

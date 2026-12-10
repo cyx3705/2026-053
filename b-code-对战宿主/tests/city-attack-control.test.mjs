@@ -70,25 +70,26 @@ test('city attack branches retry independently, cross a strait and hold pressure
  const nearPlan=plan('BorderTown',133000);
  const midPlan=plan('DistantFort',240000);
  const islandPlan=plan('IslandPort',400000);
- const launchWidth=({cityAttackLayout:[halfWidth]})=>halfWidth*2;
- assert.ok(nearPlan.sectorMetres<midPlan.sectorMetres&&midPlan.sectorMetres<islandPlan.sectorMetres);
- assert.ok(launchWidth(nearPlan)<launchWidth(midPlan)&&launchWidth(midPlan)<launchWidth(islandPlan));
+ const context={modelData,gridPhi:i=>modelData.phi[i]};
+ const compiled=plan=>expandOrderItems({...cityAttackOrder(plan),id:'city',time:0},undefined,context)[0];
+ const [near,mid,island]=[nearPlan,midPlan,islandPlan].map(compiled);
+ assert.ok(near.sectorMetres<mid.sectorMetres&&mid.sectorMetres<island.sectorMetres);
+ assert.ok(near.cityAttack.layout[0]<mid.cityAttack.layout[0]&&mid.cityAttack.layout[0]<island.cityAttack.layout[0]);
  const advancedPlan=plan('IslandPort',400000,i=>i%w<29?-30000:30000);
- assert.ok(advancedPlan.sectorMetres<islandPlan.sectorMetres,'the same target narrows as the front approaches');
+ assert.ok(compiled(advancedPlan).sectorMetres<island.sectorMetres,'the same target narrows as the front approaches');
  assert.equal(islandPlan.side,'red');
  const order={...cityAttackOrder(islandPlan),id:'attack-island',time:0};
  assert.equal(order.guaranteed,true);
  assert.equal(order.untilTarget,true);
 
- const context={modelData,gridPhi:i=>modelData.phi[i]};
  const targetIdx=Math.round((bounds[3]-450000)/((bounds[3]-bounds[1])/(h-1)))*w+Math.round(400000/((bounds[2]-bounds[0])/(w-1)));
  const cell=Math.max((bounds[2]-bounds[0])/(w-1),(bounds[3]-bounds[1])/(h-1));
- assert.deepEqual(islandPlan.cityAttackLayout,[350000,140000]);
+ assert.deepEqual(island.cityAttack.layout,[350000,140000]);
  const script=parseBattleScript('battle RedState vs BlueState');
  script.orders.push(order);
  const savedOrder=parseBattleScript(formatBattleScript(script)).orders[0];
- assert.deepEqual(savedOrder.cityAttackLayout,islandPlan.cityAttackLayout);
- assert.equal(savedOrder.sectorMetres,Math.round(cell*3.1));
+ assert.equal('cityAttackLayout' in savedOrder,false);
+ assert.equal(island.sectorMetres,Math.round(cell*3.1));
  const items=expandOrderItems(savedOrder,undefined,context);
  const nearItems=expandOrderItems({...cityAttackOrder(nearPlan),id:'border-town',time:0},undefined,context);
  assert.equal(items[0].cityAttack.fullFront,false);
@@ -99,6 +100,19 @@ test('city attack branches retry independently, cross a strait and hold pressure
   getPhi:i=>modelData.phi[i],probe:()=>({owner:'RedState'})
  });
  const staged=await resolve(items);
+ for(const extra of ['sector=42000','sector=42000 cityAttackLayout=[9,3]']){
+  const draft=parseBattleScript(formatBattleScript(script).replace('cityPush=1','cityPush=1 '+extra));
+  const replay=await resolve(expandOrderItems(draft.orders[0],undefined,context));
+  assert.deepEqual(replay,staged);
+  const manualSolver=new NomosFrontModel({...modelData,drives:staged.map(r=>r.drive)});
+  const replaySolver=new NomosFrontModel({...modelData,drives:replay.map(r=>r.drive)});
+  for(const t of [1,6]){
+   manualSolver.advance(t);
+   replaySolver.advance(t);
+   assert.deepEqual(replaySolver.cityAttackArrows(),manualSolver.cityAttackArrows());
+   assert.deepEqual(replaySolver.phi,manualSolver.phi);
+  }
+ }
  const [{drive:reference}]=await resolve(items.map(({cityAttack,...item})=>item));
  assert.equal(staged.length,1);
  assert.equal(staged[0].drive.pressureGroundMetresPerSecond,reference.pressureGroundMetresPerSecond*.375*.75);
@@ -159,9 +173,9 @@ test('city attack branches retry independently, cross a strait and hold pressure
  const captureTime=stagedSolver.time,captureTick=stagedSolver.tick,capture=stagedSolver.captureSnapshot();
  const finalArrows=stagedSolver.cityAttackArrows().filter(arrow=>arrow.completedAt===captureTime);
  assert.ok(finalArrows.length>0);
- assert.ok(capture.cityAttacks[0][1].cityReached);
- const continuing=stagedSolver.cityAttackArrows().filter(arrow=>arrow.completedAt===undefined);
- assert.ok(continuing.length>0,'taking the city must leave unfinished branches active');
+ assert.deepEqual(capture.cityAttacks,[]);
+ assert.equal(capture.driveCompletedAt[0],captureTime);
+ assert.ok(stagedSolver.cityAttackArrows().every(arrow=>arrow.completedAt!==undefined),'all visible branches must be winding down when the city changes hands');
  const fromCapture=new NomosFrontModel(grid);
  fromCapture.restoreSnapshot(captureTick,capture);
  assert.deepEqual(fromCapture.cityAttackArrows(),stagedSolver.cityAttackArrows());
@@ -169,14 +183,14 @@ test('city attack branches retry independently, cross a strait and hold pressure
  withoutPressure.restoreSnapshot(captureTick,{...capture,cityAttackHolds:[]});
  stagedSolver.step();
  withoutPressure.step();
- assert.ok(stagedSolver.driveWeightsBuf.some(weight=>weight>0),'the other branches still apply active pressure');
+ assert.equal(stagedSolver.driveWeightsBuf[0],0,'only the one-second hold may apply pressure after capture');
  assert.ok(stagedSolver.phi.some((value,i)=>value!==withoutPressure.phi[i]),'the retained arrows should still move the solver field');
  stagedSolver.advance(captureTime+.9);
  assert.ok(stagedSolver.cityAttackArrows().some(arrow=>arrow.completedAt===captureTime));
- while(stagedSolver.captureSnapshot().cityAttacks.length&&stagedSolver.time<120)stagedSolver.step();
- assert.ok(stagedSolver.time<120,'the remaining branches should finish their own segments within the simulation');
- stagedSolver.advance(stagedSolver.time+1.4);
+ stagedSolver.advance(captureTime+1.3);
  assert.deepEqual(stagedSolver.cityAttackArrows(),[]);
+ fromCapture.advance(captureTime+6);
+ assert.deepEqual(fromCapture.cityAttackArrows(),[],'resuming the next AI round must not recreate the arrows');
  stagedSolver.restoreSnapshot(checkpoint.tick,checkpoint.grid);
  assert.deepEqual(stagedSolver.cityAttackArrows(),checkpoint.arrows);
 });
@@ -287,8 +301,8 @@ test('city attack advances into opposing land on a perpendicular flank',async()=
 });
 
 test('summarizeTelemetry returns distance-tiered cities (near includes minor, far only major) without anchors',async()=>{
- const {summarizeTelemetry}=await loadBundle(`
-  export {summarizeTelemetry} from './b-code-对战视频/host/telemetry-summary.ts';
+ const {summarizeTelemetry,roundFrontCities}=await loadBundle(`
+  export {summarizeTelemetry,roundFrontCities} from './b-code-对战视频/host/telemetry-summary.ts';
  `);
  const tel={
   time:12,duration:120,
@@ -314,7 +328,11 @@ test('summarizeTelemetry returns distance-tiered cities (near includes minor, fa
   momentum:{redDeltaPct:4.2,redRatePctPerSec:0.7,elapsedStepSeconds:6}
  };
 
- const summary=summarizeTelemetry(tel,{orderReceipt:true,compactCommands:true});
+ const summary=summarizeTelemetry(tel);
+ assert.deepEqual(roundFrontCities({...tel,capturedCities:[{name:'NearTown',from:'Greece',to:'Turkey'}]}),{
+  red:[{city:'NearMajor',km:22}],blue:[{city:'NearTown',km:18}]
+ });
+ assert.deepEqual(roundFrontCities({...tel,cities:[]}),{red:[],blue:[]});
  assert.equal('anchors' in summary,false,'anchors must be omitted');
  assert.equal('encircle' in summary,false,'encircle must be omitted');
  const names=summary.cities.map(c=>c.city);

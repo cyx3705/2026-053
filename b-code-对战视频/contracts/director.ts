@@ -1,5 +1,4 @@
 import type {BattleCameraKeyframe,BattleChronicleEvent,BattleOrderEntry,BattleScript,BattleSituationEntry,BattleTelemetry} from './battle-script.js';
-import type {CityAttackLayout} from './battle-types.js';
 import type {Bounds,FrameConfig,Point} from '../../b-code-对战宿主/contracts/index.js';
 import type {VideoRenderAPI} from '../../b-code-对战宿主/contracts/video-mode.js';
 
@@ -15,22 +14,23 @@ export interface DirectorAdvance {
  untilTargets?:Array<{id?:string;point:Point;side:'red'|'blue';label?:string}>;
 }
 export const CITY_ATTACK_PRESSURE=78;
+export const DIRECTOR_ROUND_SECONDS=20;
+export const MIN_AI_CITY_TARGETS=3;
+export const CITY_EVENT_WINDOW_SECONDS=4;
+export const MAX_CITY_EVENTS_PER_WINDOW=2;
+export const MAX_CITY_EVENT_GAP_SECONDS=10;
 
 export interface CityAttackPlan {
  city:{name:string;zhName?:string;world:Point};
  side:'red'|'blue';
  actor:string;
  point:Point;
- sectorMetres:number;
- cityAttackLayout:CityAttackLayout;
 }
 export function cityAttackOrder(plan:CityAttackPlan){
  return {
   kind:'pressure' as const,actor:plan.actor,side:plan.side,point:plan.point,target:plan.city.world,
   pressure:CITY_ATTACK_PRESSURE,duration:300,untilTarget:true,guaranteed:true,
-  sectorMetres:plan.sectorMetres,
   cityPush:true as const,
-  cityAttackLayout:plan.cityAttackLayout,
   caption:`进攻${plan.city.zhName||plan.city.name}`
  } satisfies Omit<BattleOrderEntry,'id'|'time'>;
 }
@@ -67,6 +67,7 @@ export interface DirectorController {
  rewindTo(time:number,config:FrameConfig):Promise<BattleTelemetry>;
  trimCurrentReplay?(time:number,config:FrameConfig):Promise<BattleTelemetry|null>;
  issueOrders(orders:BattleOrderEntry[],config:FrameConfig):Promise<{telemetry:BattleTelemetry;resolvedCount:number}>;
+ lookupCity(name:string):Promise<{name:string;originalName?:string;x:number;y:number}>;
  planCityAttack(input:{city:string;pickedWorld?:Point;side?:'red'|'blue'}):Promise<CityAttackPlan>;
  planPincer?(input:{point:Point;side?:'red'|'blue';pressure?:number;duration?:number}):Promise<{side:'red'|'blue';actor:string;target:Point;pressure:number;duration:number;items:Array<{point:Point;target:Point;startOffset:number;duration:number;pressure:number}>}>;
  applyDynamics(dynamics:NonNullable<DirectorAdvance['dynamics']>):Promise<BattleTelemetry>;

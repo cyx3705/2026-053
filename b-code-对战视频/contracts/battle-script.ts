@@ -331,6 +331,10 @@ export function hasBattleOrderFaction(order:{actor?:string;side?:string}){
  return order.side==='red'||order.side==='blue'||typeof order.actor==='string'&&Boolean(order.actor.trim());
 }
 
+export function isCityAttackOrder(order:BattleOrderEntry):order is BattleOrderEntry & {cityPush:true;point:Point;target:Point}{
+ return order.kind==='pressure'&&order.cityPush===true&&!!order.point&&!!order.target;
+}
+
 export function isUnaffiliatedArrowOrder(order:Pick<BattleOrderEntry,'kind'|'actor'|'side'>){
  return order.kind!=='pressure'&&order.kind!=='encircle'&&!hasBattleOrderFaction(order);
 }
@@ -607,6 +611,7 @@ export interface BattleChronicleEvent {
  scale?:number;
  fillColor?:[number,number,number];
  freeze?:boolean;
+ cityRename?:[originalName:string,newName:string];
 }
 
 export function isOnMapChronicleEvent(
@@ -856,6 +861,7 @@ export function formatChronicleStatement(e:BattleChronicleEvent):string{
  if(e.targets?.length)parts.push(`targets=[${e.targets.map(fmtPt).join(',')}]`);
  if(typeof e.scale==='number'&&Number.isFinite(e.scale))parts.push(`scale=${Number(e.scale.toFixed(2))}`);
  if(Array.isArray(e.fillColor)&&e.fillColor.length===3)parts.push(`fillColor=${JSON.stringify(e.fillColor)}`);
+ if(e.cityRename)parts.push(`cityRename=${JSON.stringify(e.cityRename)}`);
  if(e.freeze)parts.push('freeze=1');
  return parts.join(' ');
 }
@@ -869,7 +875,6 @@ export function formatOrderStatement(o:BattleOrderEntry):string{
   if(o.target)parts.push(`target=${fmtPt(o.target)}`);
   if(o.pressure!==undefined)parts.push(`pressure=${clampNum(o.pressure,0,100,50)}`);
   if(o.kind==='pressure'&&o.cityPush)parts.push('cityPush=1');
-  if(o.cityAttackLayout)parts.push(`cityAttackLayout=${fmtPt(o.cityAttackLayout)}`);
   if(o.untilTarget)parts.push('untilTarget=1');
   if(o.guaranteed)parts.push('guaranteed=1');
   if(o.id)parts.push(`id=${JSON.stringify(o.id)}`);
@@ -997,6 +1002,7 @@ function parseValue(raw:string):any{
 const isPoint=(value:unknown):value is Point=>Array.isArray(value)&&value.length===2&&value.every(Number.isFinite);
 const isText=(value:unknown):value is string=>typeof value==='string'&&Boolean(value.trim());
 const isTextList=(value:unknown):value is string[]=>Array.isArray(value)&&value.length>0&&value.every(isText);
+const isCityRename=(value:unknown):value is [string,string]=>isTextList(value)&&value.length===2;
 const isPointList=(value:unknown)=>Array.isArray(value)&&value.length>0&&value.every(isPoint);
 const isPath=(value:unknown)=>Array.isArray(value)&&value.length>=2&&value.every(isPoint);
 const isVectorList=(value:unknown)=>Array.isArray(value)&&value.length>0&&value.every(v=>Array.isArray(v)&&v.length===2&&v.every(isPoint));
@@ -1039,7 +1045,7 @@ const scriptFieldRules:Record<string,ScriptFieldRules>={
  pincer:{...vectorOrderFields,origins:isPointList,target:isPoint,vectors:isVectorList,from:isPoint,to:isPoint},
  spearhead:{...vectorOrderFields,path:isPath,from:isPoint,to:isPoint},
  fortify:{...vectorOrderFields,path:isPath,from:isPoint,to:isPoint},
- event:{id:isText,kind:chronicleKind,title:isText,text:isText,duration:positive,badge:isText,side:eventSide,countries:isTextList,marker:isMarkerKind,point:isPoint,to:isPoint,origins:isPointList,targets:isPointList,scale:inRange(0.5,2.5),freeze:isIntroFlag,fillColor:(v:unknown)=>Array.isArray(v)&&v.length===3&&v.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=255)},
+ event:{id:isText,kind:chronicleKind,title:isText,text:isText,duration:positive,badge:isText,side:eventSide,countries:isTextList,marker:isMarkerKind,point:isPoint,to:isPoint,origins:isPointList,targets:isPointList,scale:inRange(0.5,2.5),freeze:isIntroFlag,cityRename:isCityRename,fillColor:(v:unknown)=>Array.isArray(v)&&v.length===3&&v.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=255)},
  music:{id:isText,kind:oneOf('play','silence'),track:isText,clipStart:nonnegative,duration:positive,
   fadeIn:inRange(0,15),fadeOut:inRange(0,15),crossfade:inRange(0,12),curve:oneOf('qsin','tri','exp','log'),
   volume:inRange(0.05,2),loop:isIntroFlag,anchor:oneOf('battle','intro'),note:isText}
@@ -1154,6 +1160,7 @@ export function normalizeBattleScript(raw:any,assets?:Record<string,SettlementGe
   time:Math.max(0,Number(e.time)||0),
   kind:(['war_decl','treaty','split','annex','switch','custom'].includes(e.kind)?e.kind:'custom') as BattleChronicleKind,
   title:String(e.title||'战局事件'),
+  cityRename:isCityRename(e.cityRename)&&isPoint(e.point)?e.cityRename:undefined,
   ...(BATTLE_MAP_MARKER_KINDS.includes(e.marker)?{marker:e.marker as BattleMapMarkerKind}:{}),
   ...(isPoint(e.point)?{point:e.point as Point}:{}),
   ...(isPoint(e.to)?{to:e.to as Point}:{}),
@@ -1460,6 +1467,7 @@ export function parseBattleScript(source:string,options?:{requireAssets?:boolean
     ...(targPts?.length?{targets:targPts}:{}),
     ...(Number.isFinite(kv.scale)?{scale:clampNum(kv.scale,0.5,2.5,1)}:{}),
     ...(Array.isArray(kv.fillColor)&&kv.fillColor.length===3?{fillColor:kv.fillColor.map((n:unknown)=>clampNum(n,0,255,245)) as [number,number,number]}:{}),
+    ...(pt&&isCityRename(kv.cityRename)?{cityRename:kv.cityRename}:{}),
     ...(kv.freeze?{freeze:true}:{})
    });
   }else if(op==='pincer'){

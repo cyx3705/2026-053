@@ -3,6 +3,7 @@ import {analyzeFrontlineComponents,propagateFrontlineComponents} from './front-c
 
 type RoutePoints=Omit<CityAttackPath,'start'>&{launchDelay?:number;goal?:Point};
 const neighbors=[[-1,0],[1,0],[0,-1],[0,1]] as const;
+const CITY_ATTACK_SPAWN_WIDTH_SCALE=2;
 
 /** Share one live front scan across the independent branches of an order. */
 export function createCityAttackPlanner(grid:GridModel,phi:Float32Array,drive:Drive,actor:number,scope?:Uint8Array){
@@ -17,9 +18,11 @@ export function createCityAttackPlanner(grid:GridModel,phi:Float32Array,drive:Dr
  const owns=(i:number)=>phi[i]*actor<0;
  const blocks=(i:number)=>!domain[i]||Boolean(sea?.[i])||!owns(i);
  const acrossAt=(x:number,y:number)=>(y-oy)*ux-(x-ox)*uy;
- let localRadius=Math.hypot(initialDistance,halfWidth)+cell*.5;
+ let localHalfWidth=halfWidth*CITY_ATTACK_SPAWN_WIDTH_SCALE;
+ let localRadius=Math.hypot(initialDistance,localHalfWidth)+cell*.5;
  const withinRange=(x:number,y:number)=>Math.hypot(x-tx,y-ty)<=localRadius;
  const pointAt=(gx:number,gy:number):Point=>[b[0]+gx*dx,b[3]-gy*dy];
+ const pointIndex=([x,y]:Point)=>Math.round((b[3]-y)/dy)*w+Math.round((x-b[0])/dx);
  const nearFront:{index:number;from:Point;across:number;distance:number;forward:boolean;component:number}[]=[];
  for(let gy=0;gy<h;gy++){
   const y=b[3]-gy*dy;
@@ -73,11 +76,11 @@ export function createCityAttackPlanner(grid:GridModel,phi:Float32Array,drive:Dr
    const gx=Math.round((x+cos*travel-b[0])/dx),gy=Math.round((b[3]-y-sin*travel)/dy);
    if(gx<0||gx>=w||gy<0||gy>=h)break;
    const i=gy*w+gx;
-   if(scope&&!scope[i])break;
-   if(!turn&&domain[i]&&!sea?.[i]&&!owns(i)&&distance-travel<=step)return [goalX,goalY];
+   if(!domain[i]||(scope&&!scope[i]))break;
+   if(!turn&&!sea?.[i]&&!owns(i)&&distance-travel<=step)return [goalX,goalY];
    if(i!==lastIndex){
     lastIndex=i;
-    if(!domain[i]||sea?.[i]){
+    if(sea?.[i]){
      if(to)break;
      crossing=true;
     }else if(!owns(i)){
@@ -94,6 +97,64 @@ export function createCityAttackPlanner(grid:GridModel,phi:Float32Array,drive:Dr
  const target:Point=[tx,ty];
  const turns=[0,-Math.PI/6,Math.PI/6,-Math.PI/3,Math.PI/3];
  const samePoint=(a:Point,b:Point)=>Math.hypot(a[0]-b[0],a[1]-b[1])<cell*.25;
+ let detours:{parent:Int32Array;distance:Int32Array;front:number[]}|undefined;
+ function findLandDetours(){
+  const parent=new Int32Array(w*h).fill(-1),distance=new Int32Array(w*h);
+  const front:number[]=[];
+  const root=pointIndex(target);
+  if(!domain[root]||sea?.[root]||owns(root))return {parent,distance,front};
+  // Search backward from the goal. Friendly cells are possible launch points, never transit cells.
+  const queue=new Int32Array(w*h);
+  let head=0,tail=0;
+  parent[root]=root;
+  queue[tail++]=root;
+  while(head<tail){
+   const i=queue[head++],x=i%w,y=(i-x)/w;
+   for(const [sx,sy] of neighbors){
+    const nx=x+sx,ny=y+sy,ni=ny*w+nx;
+    if(nx<0||nx>=w||ny<0||ny>=h||parent[ni]>=0||!domain[ni]||sea?.[ni])continue;
+    parent[ni]=i;
+    distance[ni]=distance[i]+1;
+    if(owns(ni))front.push(ni);
+    else queue[tail++]=ni;
+   }
+  }
+  return {parent,distance,front};
+ }
+ function landDetour(anchor:Point,available:(path:RoutePoints)=>boolean):RoutePoints|undefined{
+  const {parent,distance,front}=detours??=findLandDetours();
+  let best:RoutePoints|undefined,bestScore=Infinity;
+  for(const i of front){
+   const from=pointAt(i%w,Math.floor(i/w));
+   const score=distance[i]+Math.hypot(from[0]-anchor[0],from[1]-anchor[1])/(cell*3);
+   if(score>=bestScore)continue;
+   let end=parent[i];
+   const direction=end-i;
+   // Advance one straight segment at a time, stopping at the next bend.
+   for(let steps=1;steps<6&&parent[end]-end===direction;steps++)end=parent[end];
+   const to=pointAt(end%w,Math.floor(end/w));
+   const path:RoutePoints={from,to,detour:true};
+   if(available(path)){best=path;bestScore=score;}
+  }
+  return best;
+ }
+ function addInitialDetours(paths:RoutePoints[],maxPaths:number,spacingMetres:number){
+  if(!paths.length){
+   const first=landDetour([ox,oy],()=>true);
+   if(!first)return paths;
+   paths.push(first);
+  }
+  const anchor=paths[0].from;
+  while(paths.length<maxPaths){
+   const path=landDetour(anchor,({from,to})=>
+    Math.hypot(from[0]-anchor[0],from[1]-anchor[1])<=localHalfWidth+cell*.5
+    &&!paths.some(p=>Math.hypot(from[0]-p.from[0],from[1]-p.from[1])<spacingMetres
+     ||(!samePoint(to,target)&&samePoint(to,p.to))));
+   if(!path)break;
+   paths.push(path);
+  }
+  return paths;
+ }
  const spacingAt=(remaining:number)=>{
   const depth=Math.min(1,Math.max(0,(remaining-65000)/150000));
   return Math.max(cell*2,spacing*(1-.5*depth))*1.25;
@@ -104,7 +165,7 @@ export function createCityAttackPlanner(grid:GridModel,phi:Float32Array,drive:Dr
   for(const [ix,iy] of neighbors){
    for(let n=1;n<=6;n++){
     const nx=gx+n*ix,ny=gy+n*iy,i=ny*w+nx;
-    if(nx<0||nx>=w||ny<0||ny>=h||!domain[i]||owns(i)||(scope&&!scope[i]))break;
+    if(nx<0||nx>=w||ny<0||ny>=h||!domain[i]||sea?.[i]||owns(i)||(scope&&!scope[i]))break;
     const to=pointAt(nx,ny);
     const towardCity=(tx-x)*ix-(ty-y)*iy;
     const score=n+Math.sign(towardCity)*.5;
@@ -152,8 +213,9 @@ export function createCityAttackPlanner(grid:GridModel,phi:Float32Array,drive:Dr
    const closest=nearFront.find(p=>localEndpoint(p,()=>true));
    if(!closest)return;
    const distance=closest.distance;
-   const localWidth=Math.min(halfWidth,Math.max(cell*2,halfWidth*distance/Math.max(cell,initialDistance*.85)));
-   localRadius=Math.hypot(distance,localWidth)+cell*.5;
+   const scaledWidth=Math.max(cell*2,halfWidth*distance/Math.max(cell,initialDistance*.85));
+   localHalfWidth=Math.min(halfWidth,scaledWidth)*CITY_ATTACK_SPAWN_WIDTH_SCALE;
+   localRadius=Math.hypot(distance,localHalfWidth)+cell*.5;
    scope=new Uint8Array(w*h);
    for(let gy=0;gy<h;gy++)for(let gx=0;gx<w;gx++){
     if(withinRange(b[0]+gx*dx,b[3]-gy*dy))scope[gy*w+gx]=1;
@@ -216,10 +278,14 @@ export function createCityAttackPlanner(grid:GridModel,phi:Float32Array,drive:Dr
   return chosen;
  }
  function initialPaths(){
-  if(fullFront)return wholeFrontPaths();
+  const maxPaths=(initialDistance>120000?8:5)*CITY_ATTACK_SPAWN_WIDTH_SCALE;
+  // A newly close section may inherit spacing from a much more distant launch point.
+  const activeSpacing=Math.min(spacingAt(nearFront[0]?.distance??initialDistance),Math.max(cell*2.5,localHalfWidth));
+  if(fullFront){
+   const paths=wholeFrontPaths();
+   return paths.length?paths:addInitialDetours(paths,maxPaths,activeSpacing);
+  }
   const paths:RoutePoints[]=[],represented=new Set<number>();
-  const maxPaths=initialDistance>120000?8:5;
-  const activeSpacing=spacingAt(nearFront[0]?.distance??initialDistance);
   const add=(candidate:typeof nearFront[number])=>{
    const available=(to:Point)=>!represented.has(candidate.component)||samePoint(to,target)||!paths.some(path=>samePoint(to,path.to));
    const to=localEndpoint(candidate,available);
@@ -235,7 +301,7 @@ export function createCityAttackPlanner(grid:GridModel,phi:Float32Array,drive:Dr
    if(p.component<0||paths.some(({from})=>Math.hypot(from[0]-p.from[0],from[1]-p.from[1])<activeSpacing-cell*.5))continue;
    add(p);
   }
-  return paths;
+  return paths.length>1?paths:addInitialDetours(paths,maxPaths,activeSpacing);
  }
  function nextPath(previous:RoutePoints,anchor:Point,goal:Point,reserved:RoutePoints[],retries:number):RoutePoints|undefined{
   const [ax,ay]=anchor,[gx,gy]=goal;
@@ -243,6 +309,10 @@ export function createCityAttackPlanner(grid:GridModel,phi:Float32Array,drive:Dr
   const laneWidth=Math.max(cell*3,spacingAt(remaining)*.7)*(1+Math.min(2,retries*.25));
   const searchRadius=Math.max(cell*8,Math.min(200000,laneWidth*1.8));
   const separation=Math.max(cell*1.25,Math.min(spacingAt(remaining)*.65,remaining*.35));
+  const aroundObstacle=()=>landDetour(anchor,({from,to})=>
+   !(samePoint(from,previous.from)&&samePoint(to,previous.to))
+   &&!reserved.some(path=>samePoint(to,path.to)||Math.hypot(from[0]-path.from[0],from[1]-path.from[1])<separation));
+  if(previous.detour)return aroundObstacle();
   const candidates=nearFront.flatMap(candidate=>{
    const [x,y]=candidate.from;
    const gap=Math.hypot(x-ax,y-ay);
@@ -264,6 +334,7 @@ export function createCityAttackPlanner(grid:GridModel,phi:Float32Array,drive:Dr
    const to=routeEndpoint(from,goal,available);
    if(to)return {from,to,coverageMetres:previous.coverageMetres};
   }
+  return aroundObstacle();
  }
  return {initialPaths,nextPath,
   get scope(){return scope;}};

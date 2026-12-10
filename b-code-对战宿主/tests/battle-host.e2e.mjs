@@ -6,6 +6,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const SERVER_JS = resolve(ROOT, 'b-code-对战宿主/dist/server.js');
@@ -94,6 +96,45 @@ test('NomosBattle host e2e: base runtime, battle solvers, engine routes, and MCP
   const catalog = await catalogRes.json();
   assert.equal(catalog.fields.height, true);
   assert.equal(catalog.fields.water, true);
+
+  const cities2000Res = await fetch(`${baseUrl}/_engine/cities/history?year=2000`);
+  assert.equal(cities2000Res.status, 200);
+  const cities2000 = await cities2000Res.json();
+  assert.equal(cities2000.year, 2000);
+  assert.ok(cities2000.cities.some(city => city.name === 'Thessaloniki'));
+  assert.ok(cities2000.cities.some(city => city.name === 'Tokyo' && Number.isFinite(city.x) && Number.isFinite(city.y)));
+  for (const path of ['/_engine/cities/europe', '/_engine/cities/global']) {
+    assert.equal((await fetch(baseUrl + path)).status, 404, path);
+  }
+
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const mapCatalog = page.waitForResponse(response => response.url() === cities2000Res.url && response.ok());
+    await page.goto(baseUrl);
+    await page.waitForFunction(() => Boolean(window.nomos));
+    await page.evaluate(() => window.nomos.execute({ kind: 'setting', key: 'cities', value: true }));
+    const mapCities = await (await mapCatalog).json();
+
+    const lookupBundle = await build({
+      stdin: {
+        resolveDir: ROOT,
+        contents: `
+          export { loadStaticBattleAssets } from './b-code-对战视频/viewer/battle-compiler-runtime.ts';
+          export { resolveTargetCity } from './b-code-对战视频/viewer/battle-orders.ts';
+        `,
+      },
+      bundle: true, format: 'esm', platform: 'node', packages: 'external', write: false,
+    });
+    const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(lookupBundle.outputFiles[0].contents).toString('base64');
+    const { loadStaticBattleAssets, resolveTargetCity } = await import(moduleUrl);
+    const directorAssets = await loadStaticBattleAssets((path, options) => fetch(baseUrl + path, options));
+    const picked = mapCities.cities.find(city => city.name === 'Thessaloniki');
+    const resolved = resolveTargetCity(picked.name, directorAssets.cities);
+    assert.deepEqual([resolved.name, resolved.x, resolved.y], [picked.name, picked.x, picked.y]);
+  } finally {
+    await browser.close();
+  }
 
   const fieldCatRes = await fetch(`${baseUrl}/_engine/fields/catalog`);
   assert.equal(fieldCatRes.status, 200);

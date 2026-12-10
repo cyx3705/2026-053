@@ -1,4 +1,5 @@
 import {battleMcpCommands} from '../contracts/command-bindings.js';
+import {CITY_EVENT_WINDOW_SECONDS,DIRECTOR_ROUND_SECONDS,MAX_CITY_EVENT_GAP_SECONDS,MAX_CITY_EVENTS_PER_WINDOW,MIN_AI_CITY_TARGETS} from '../contracts/director.js';
 
 const PAIR_SCHEMA={type:'array',minItems:2,maxItems:2,items:{type:'number'}};
 // The full marker contract is on diplomatic tools; the per-method notes link to it.
@@ -200,6 +201,13 @@ export const battleDiplomacyTools=[
   }
  },
  {
+  name:'nomos_rename_city',
+  description:'修改当前推演的城市名称。地图和 AI 查找立即使用新名称，回放从改名时间开始显示，开新局清除。',
+  inputSchema:{type:'object',required:['city','newName'],additionalProperties:false,properties:{
+   city:{type:'string',description:'当前城市名'},newName:{type:'string',description:'本场推演使用的新名称'},expectedRevision:{type:'integer'}
+  }}
+ },
+ {
   name:'nomos_set_capital',
   description:'为指定国家重定都到境内城市(即时生效并更新包围保护)',
   inputSchema:{
@@ -208,7 +216,7 @@ export const battleDiplomacyTools=[
    properties:{
     verbose:{type:'boolean'},
     country:{type:'string'},
-    city:{type:['string','object'],description:'目标首都城市名或{city,point}'},
+    city:{type:['string','object'],description:'目标首都城市名，或用 {city,point} 指定首都名称和境内落点'},
     title:{type:'string'},
     text:{type:'string'},
     mapMarker:MARKER_SCHEMA,
@@ -324,32 +332,31 @@ export const battleDirectingTools=[
  },
  {
   name:battleMcpCommands.orders,
-  description:'分阶段推进至指定城市，达标即停止推进。战报锚定于该城，返回更新后的城市距前线距离（纯文本无图）。',
+  description:`每轮固定20秒，至少指定3座不同城市。用 delaySeconds 安排战报：任意连续 ${CITY_EVENT_WINDOW_SECONDS} 秒最多开始 ${MAX_CITY_EVENTS_PER_WINDOW} 个，相邻事件最多间隔 ${MAX_CITY_EVENT_GAP_SECONDS} 秒，含跨轮和轮尾空档。超限拒绝整轮并说明时间。返回红蓝两侧城市和距战线公里数。`,
   inputSchema:{
    type:'object',
    required:['attacks'],
    additionalProperties:false,
    properties:{
     verbose:{type:'boolean'},
-    expectedRevision:{type:'integer',description:'传上轮rev，失效返state_changed'},
+    expectedRevision:{type:'integer',description:'可传共享战局当前修订号，失效时提示 state_changed'},
     attacks:{
      type:'array',
-     minItems:1,
-     description:'本轮进攻的目标城市列表（1..N个，可多线或双方同时反扑拉锯）',
+     minItems:MIN_AI_CITY_TARGETS,
+     description:'至少3座不同城市，可由双方分别下令',
      items:{
       type:'object',
       required:['city','title'],
       additionalProperties:false,
       properties:{
-       city:{type:'string',description:'目标城市名（取自cities[].city）'},
+       city:{type:'string',description:'目标城市名，可取自上一轮 red 或 blue 列表的 city'},
        side:{enum:['red','blue'],description:'省略时自动由未控该城一方进攻'},
        title:{type:'string',description:'写明具体国家/政权的战报标题（将直接锚定于该城市）'},
        text:{type:'string',description:'可选战报说明小字'},
-       delaySeconds:{type:'number',minimum:0,description:'可选，本轮内延迟下令秒数'}
+       delaySeconds:{type:'number',minimum:0,exclusiveMaximum:DIRECTOR_ROUND_SECONDS,default:0,description:'从本轮起点计时，0 ≤ 开始秒数 < 20'}
       }
      }
     },
-    advanceSeconds:{type:'number',minimum:0,maximum:60,default:6,description:'本轮推演推进秒数'},
     autoRebase:{type:'boolean',default:true,description:'修订变更自动重基准'}
    }
   }
@@ -366,14 +373,11 @@ export const battleDirectingTools=[
  },
  {
   name:battleMcpCommands.timeline,
-  description:'回放/回退/推进时间轴，返回纯文本遥测与城市距前线距离。',
+  description:'推进一轮固定20秒，或按指定时间回放、回退。返回红蓝两侧城市和距战线公里数。',
   inputSchema:{
    type:'object',
    properties:{
     expectedRevision:{type:'integer'},
-    stepMode:{enum:['next_event','fixed']},
-    advanceToNextEvent:{type:'boolean'},
-    advanceSeconds:{type:'number'},
     allowZeroEvents:{type:'boolean'},
     seekTo:{type:'number'},
     rewindTo:{type:'number'},

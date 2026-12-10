@@ -374,7 +374,8 @@ this.activeFrontBounds=saved.activeFrontBounds??saved.frontBounds;
     ...(targets?.length?{targets}:{}),
     ...(typeof one.scale==='number'&&Number.isFinite(one.scale)?{scale:Math.max(0.5,Math.min(2.5,one.scale))}:{}),
     ...(Array.isArray((one as any).fillColor)&&(one as any).fillColor.length===3?{fillColor:[...(one as any).fillColor] as [number,number,number]}:{}),
-    ...(one.freeze?{freeze:true}:{})
+    ...(one.freeze?{freeze:true}:{}),
+    ...(pt&&one.cityRename?{cityRename:one.cityRename}:{})
    };
    const idx=one.id?this.chronicles.findIndex(c=>c.id===id):-1;
    if(idx>=0)this.chronicles[idx]=item;else this.chronicles.push(item);

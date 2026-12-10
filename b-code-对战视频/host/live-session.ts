@@ -1,4 +1,5 @@
 import {battleMcpCommands} from '../contracts/command-bindings.js';
+import {roundFrontCities} from './telemetry-summary.js';
 import {randomUUID} from 'node:crypto';
 import type {ServerResponse} from 'node:http';
 import type {NomosDirector} from './director.js';
@@ -14,7 +15,7 @@ const political=new Map([['faction',battleMcpCommands.faction],['peace',battleMc
 const replacement=new Set(['nomos_start_battle','nomos_resume_battle']);
 const rounds=new Set<string>([battleMcpCommands.orders,battleMcpCommands.timeline]);
 const simulationTextOnly=new Set<string>([...replacement,...rounds]);
-const sceneTools=new Set([...replacement,...rounds,...political.values(),'nomos_direct_annex','nomos_split_country','nomos_set_capital','nomos_merge_countries','nomos_continue_battle','nomos_set_bgm','nomos_write_chronicle','nomos_set_country_color','nomos_undo_round']);
+const sceneTools=new Set([...replacement,...rounds,...political.values(),'nomos_direct_annex','nomos_split_country','nomos_set_capital','nomos_rename_city','nomos_merge_countries','nomos_continue_battle','nomos_set_bgm','nomos_write_chronicle','nomos_set_country_color','nomos_undo_round']);
 const politicalTools=new Set([...political.values(),'nomos_direct_annex','nomos_split_country','nomos_set_capital','nomos_merge_countries','nomos_continue_battle']);
 
 export class LiveSession {
@@ -76,7 +77,7 @@ export class LiveSession {
   }
  }
 
- constructor(private url:string,private director:NomosDirector,private call:Call,private summarize:(t:BattleTelemetry,mode?:'step'|'commands'|'verboseCommands')=>object){
+ constructor(private url:string,private director:NomosDirector,private call:Call,private summarize:(t:BattleTelemetry)=>object){
   director.onLiveFrame=async(time,camera,map)=>{
    if(this.phase!=='advancing')return false;
    await this.waitForTime(time);
@@ -175,10 +176,9 @@ export class LiveSession {
     return result;
    }
    const revMismatch=args.expectedRevision!==undefined&&args.expectedRevision!==this.revision;
-   if(revMismatch&&(name===battleMcpCommands.faction||name===battleMcpCommands.peace||name===battleMcpCommands.finish))throw Error('共享战局版本已变化，请读取当前状态后重试');
+   if(revMismatch&&(name===battleMcpCommands.faction||name===battleMcpCommands.peace||name===battleMcpCommands.finish||name==='nomos_rename_city'))throw Error('共享战局版本已变化，请读取当前状态后重试');
    const canRebase=name===battleMcpCommands.orders&&args.autoRebase!==false&&!this.invalidated&&
     (args.expectedRevision===undefined||args.expectedRevision>=this.lastUndoRevision);
-   const rebased=Boolean(round&&this.session&&revMismatch&&canRebase);
    const stale=Boolean(round&&this.session&&((this.invalidated&&!viewerPlayback)||(revMismatch&&!canRebase)));
    const previousSnapshot=this.director.roundSnapshot;
    const beforeRound=round&&!stale?{time:this.time,field:this.field,history:this.history,geometry:this.geometry,revision:this.revision}:undefined;
@@ -190,7 +190,9 @@ export class LiveSession {
     this.phase='advancing';this.broadcast();
    }
    try{
-    const result:Result=stale?{content:[{type:'text',text:'{}'}]}:await this.callScene(name,args);
+    const result:Result=stale?{content:[{type:'text',text:'{}'}]}:viewerPlayback&&name===battleMcpCommands.orders
+     ?{content:[{type:'text',text:JSON.stringify(roundFrontCities((await this.director.attackCities(args,1)).telemetry))}]}
+     :await this.callScene(name,args);
     const item=result.content[0],original=JSON.parse(item.text);
     if(name===battleMcpCommands.faction&&args.action==='assign'&&original.changed===false){
      item.text=JSON.stringify({...original,live:{revision:this.revision,frame:this.frame}});
@@ -220,27 +222,26 @@ export class LiveSession {
     await this.capture(name==='nomos_resume_battle'&&!edited);
     const tel=this.director.currentTelemetry;
     const reason=stale?'state_changed':edited?'human_edit':this.interrupted?'edit_rejected':name===battleMcpCommands.timeline&&args.rewindTo!==undefined?'rewind':'decision_point';
-    const step=name===battleMcpCommands.timeline;
+    if(round){
+     this.edits=[];this.invalidated=false;
+     if(stale)throw Error('state_changed：共享战局版本已变化，请重新读取当前状态');
+     if((edited||this.interrupted)&&tel)item.text=JSON.stringify(roundFrontCities(tel));
+     return result;
+    }
     let summary=original;
-    if((stale||edited)&&tel&&(round||!original.ok)){
-     summary={...(round?{}:original),...this.summarize(tel,round&&!step?(args.verbose?'verboseCommands':'commands'):step&&!args.verbose?'step':undefined)};
-     if(round&&!stale){
-      for(const key of ['orders','musicCues'])if(original[key]!==undefined)summary[key]=original[key];
-      if(original.t===tel.time&&original.red===tel.shares.red&&original.blue===tel.shares.blue){
-       for(const key of ['dRed','captured','capturedMore','done','doneMore'])if(original[key]!==undefined)summary[key]=original[key];
-      }
-     }
+    if(edited&&tel&&!original.ok){
+     summary={...original,...this.summarize(tel)};
     }
     const textOnlyDefault=original.ok===true||name==='nomos_write_chronicle'||name==='nomos_set_country_color'||
      name===battleMcpCommands.finish||name===battleMcpCommands.faction&&args.action==='status';
     const wantAutoImage=!simulationTextOnly.has(name)&&(textOnlyDefault?args.includeImage===true:args.includeImage!==false);
     const opening=name==='nomos_start_battle';
     const humanEdits=this.edits.length?(args.verbose===true?this.edits:{count:this.edits.length,latestTime:this.edits.at(-1)!.time}):undefined;
-    const shortReceipt=name===battleMcpCommands.orders||original.ok===true;
+    const shortReceipt=original.ok===true;
     const liveDetails={
      ...(opening?{session:this.session,frame:this.frame}:{}),
      ...(this.undoFrame?.revision===this.revision?{undoTo:this.undoFrame.time}:{}),
-     ...(reason!=='decision_point'?{stopReason:reason}:{}),...(rebased?{rebased:true}:{}),
+     ...(reason!=='decision_point'?{stopReason:reason}:{}),
      ...(humanEdits?{humanEdits}:{})
     };
     const includeLive=!shortReceipt||args.verbose||Object.keys(liveDetails).length>0;
@@ -278,7 +279,7 @@ export class LiveSession {
    this.receipts.set(id,result);return result;
   }
   if(action==='play'){
-   const result=this.tool(battleMcpCommands.timeline,{stepMode:'next_event',allowZeroEvents:true,includeImage:false,expectedRevision:this.revision},true).then(()=>({id,action,time:this.time,revision:this.revision,description:'播放至决策点'}));
+   const result=this.tool(battleMcpCommands.timeline,{expectedRevision:this.revision},true).then(()=>({id,action,time:this.time,revision:this.revision,description:'推进一轮'}));
    this.receipts.set(id,result);return result;
   }
   if(action===battleMcpCommands.orders){
@@ -286,9 +287,7 @@ export class LiveSession {
    const city=typeof args.city==='string'?args.city.trim():'';
    if(!city)throw Error('请选择要进攻的城市');
    const title=`进攻${city}`;
-   const result=this.tool(action,{attacks:[{city,title,pickedWorld:args.pickedWorld}],expectedRevision:this.revision,autoRebase:false},true).then(reply=>{
-    const info=JSON.parse(reply.content[0].text);
-    if(info.live?.stopReason==='state_changed')throw Error('共享战局版本已变化，请在当前画面重新选择城市');
+   const result=this.tool(action,{attacks:[{city,title,pickedWorld:args.pickedWorld}],expectedRevision:this.revision,autoRebase:false},true).then(()=>{
     return {id,action,time:this.time,revision:this.revision,description:title};
    });
    this.receipts.set(id,result);return result;

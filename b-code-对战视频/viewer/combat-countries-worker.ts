@@ -2,16 +2,14 @@ import {packCountryBatches,packCountrySlice} from '../../../2026-052-NomosCore/b
 import {packedCountryBuffers} from '../../../2026-052-NomosCore/b-code-图引擎/src/country-pack.js';
 import {buildCombatCoalition,buildCombatPair,decodeCombatCountriesBinary,loadCombatFootprint} from './combat-builder.js';
 import {NomosDecorateFront} from './frontline-model.js';
-import {loadEuropeCities,loadHistoricalCities} from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js';
+import {loadHistoricalCities} from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js';
 import {currentTrafficRevision} from './front-field.js';
 import {attachCombatCountryGeometry} from '../../../2026-052-NomosCore/b-code-底座服务/contracts/country-directory.js';
 
 let countries:any,fractal:any,historicalYear:number|null=null;
 const send=(value:any)=>self.postMessage(value);
 function loadCitiesForWorker(){
- return historicalYear!==null
-  ?loadHistoricalCities(historicalYear).then(data=>data.cities).catch(()=>[])
-  :loadEuropeCities().then(data=>data.cities).catch(()=>[]);
+ return loadHistoricalCities(historicalYear??2000).then(data=>data.cities).catch(()=>[]);
 }
 
 self.onmessage=async e=>{const m=e.data;try{

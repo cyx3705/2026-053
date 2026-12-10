@@ -1,11 +1,12 @@
 /* Battle script compiler runtime, deterministic camera/timeline driver, AI coordinate overlay & battlefield telemetry. */
-import {buildCombatCoalition,buildPeacetimeScene,prepareTransitionEpoch,fetchCombatCountries,fetchHistoricalCountries,historicalControlPolygons,loadCombatFootprint,resolveCountryEntry,prepareBattlePocketGeography} from './combat-builder.js';
+import {buildCombatCoalition,buildPeacetimeScene,prepareTransitionEpoch,fetchHistoricalCountries,historicalControlPolygons,loadCombatFootprint,resolveCountryEntry,prepareBattlePocketGeography} from './combat-builder.js';
 import {COMBAT_SIDE_TIERS,resolveControlStyleColors} from './combat-colors.js';
 import type {EpochGrid,EpochPlan} from './frontline.js';
 import {buildCoalitionPalette,type CountryBorder} from './settlement-map.js';
 export {buildCoalitionPalette};
 import {fitBoundsCamera,followCamera,sceneDomainBounds} from './record-intro.js';
-import {apiFetch,loadEuropeCities,loadHistoricalCities} from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js';
+import {apiFetch,loadHistoricalCities} from '../../../2026-052-NomosCore/b-code-图引擎/src/api.js';
+import type {CityNameOverride} from '../../../2026-052-NomosCore/b-code-图引擎/src/cities.js';
 import {protectedPocketComponents} from './pocket-geography.js';
 import {indexFrontDistance} from './front-distance.js';
 import {analyzeFrontlineComponents,findNearestFrontlineComponent} from './front-components.js';
@@ -27,6 +28,7 @@ import {
  computeGeographicGridCellMetres,
  computeMaxCityAdvanceDistanceMetres,
  computePointPressurePhysics,
+ isCityAttackOrder,
  isUnaffiliatedArrowOrder,
  SITUATION_DISPLAY_SECONDS,
  situationEndTime,
@@ -36,6 +38,7 @@ import {
  summarizeEventConcurrency,
  type BattleAnchorInfo,
  type BattleCameraKeyframe,
+ type BattleChronicleEvent,
  type BattleCityTelemetry,
  type BattleEventTelemetry,
  type BattleOrderEntry,
@@ -104,12 +107,26 @@ function rawCountryPolygons(countriesData:any,id:string):Point[][][]|undefined{
  return entry.rings?.length?[entry.rings as Point[][]]:undefined;
 }
 
+export function battleCityNameOverrides(chronicles:readonly BattleChronicleEvent[]|undefined,time:number):CityNameOverride[]{
+ const active=new Map<string,CityNameOverride>();
+ for(const event of chronicles??[]){
+  if(event.time>time+1e-6||!event.cityRename||!event.point)continue;
+  const [originalName,name]=event.cityRename;
+  active.set(JSON.stringify([originalName,event.point]),{originalName,name,point:event.point});
+ }
+ return [...active.values()];
+}
+
 export function syncDynamicCapitals(
- cities:{setCapitalOverrides?:(overrides:{polys?:Point[][][];capitalName?:string;capitalPoint?:Point}[]|null,key?:string)=>boolean}|undefined,
- frontline:{clockAt?:(t:number)=>ReturnType<typeof resolveTimelineClock>;time?:number;scene?:unknown}|undefined,
+ cities:{setCapitalOverrides?:(overrides:{polys?:Point[][][];capitalName?:string;capitalPoint?:Point}[]|null,key?:string)=>boolean;setNameOverrides?:(overrides:readonly CityNameOverride[],key:string)=>void}|undefined,
+ frontline:{clockAt?:(t:number)=>ReturnType<typeof resolveTimelineClock>;time?:number;scene?:unknown;chronicles?:BattleChronicleEvent[]}|undefined,
  countriesData:any,
  t?:number
 ){
+ if(cities?.setNameOverrides){
+  const names=battleCityNameOverrides(frontline?.scene?frontline.chronicles:undefined,t??frontline?.time??0);
+  cities.setNameOverrides(names,names.length?JSON.stringify(names):'none');
+ }
  if(!cities?.setCapitalOverrides||!frontline?.clockAt||!frontline?.scene){
   cities?.setCapitalOverrides?.(null,'none');
   return;
@@ -412,28 +429,28 @@ export interface StaticAssets {
  cities:any[];
 }
 
-export function resolveScriptHistoricalYears(m:Pick<BattleMeta,'historicalYear'>&Partial<Pick<BattleMeta,'view'>>):{regionYear:number|null;cityYear:number|null}{
+export function battleCityCatalogYear(regionYear?:number|null,cityYear?:number|null):number{
+ if(typeof cityYear==='number'&&Number.isFinite(cityYear)&&Math.round(cityYear)<2000)return Math.round(cityYear);
+ return regionYear==null?2000:Math.round(regionYear);
+}
+
+export function resolveScriptHistoricalYears(m:Pick<BattleMeta,'historicalYear'>&Partial<Pick<BattleMeta,'view'>>):{regionYear:number;cityYear:number}{
  const v=m.view;
  const regionYear=typeof m.historicalYear==='number'&&Number.isFinite(m.historicalYear)
   ?Math.round(m.historicalYear)
   :(v?.regionTimeline&&typeof v.regionYear==='number'&&Math.round(v.regionYear)<2000?Math.round(v.regionYear):2000);
- const explicitCity=v?.cityTimeline&&typeof v.cityYear==='number'&&Math.round(v.cityYear)<2000?Math.round(v.cityYear):null;
- const cityYear=regionYear!==null?(explicitCity??regionYear):(explicitCity??2000);
+ const cityYear=battleCityCatalogYear(regionYear,v?.cityTimeline?v.cityYear:null);
  return {regionYear,cityYear};
 }
 
 export async function loadStaticBattleAssets(fetcher=apiFetch,historical?:number|null|{regionYear?:number|null;cityYear?:number|null}):Promise<StaticAssets>{
  const regionYear=typeof historical==='number'?Math.round(historical):(historical&&typeof historical==='object'?historical.regionYear??2000:2000);
- const cityYear=typeof historical==='number'?Math.round(historical):(historical&&typeof historical==='object'?(historical.cityYear??historical.regionYear??2000):2000);
+ const cityYear=battleCityCatalogYear(regionYear,historical&&typeof historical==='object'?historical.cityYear:null);
  const [countries,cities]=await Promise.all([
-  regionYear!==null
-   ?fetchHistoricalCountries(regionYear,fetcher).catch(err=>regionYear>=2000?fetchCombatCountries(fetcher):Promise.reject(err))
-   :fetchCombatCountries(fetcher),
-  (cityYear!==null
-   ?loadHistoricalCities(cityYear,fetcher).catch(()=>cityYear>=2000?loadEuropeCities(fetcher):null)
-   :loadEuropeCities(fetcher)).catch(()=>null)
+  fetchHistoricalCountries(regionYear,fetcher),
+  loadHistoricalCities(cityYear,fetcher)
  ]);
- return {countries:countries.data,cities:cities?.cities??[]};
+ return {countries:countries.data,cities:cities.cities};
 }
 
 export {listCountryDirectory} from '../../../2026-052-NomosCore/b-code-底座服务/contracts/country-directory.js';
@@ -446,7 +463,7 @@ export async function buildSceneFromBattleScript(script:BattleScript,fetcher=api
   await replayTerritories(script.transitions??[],script.settlement,id=>lookupCountryCode(staticAssets!.countries,id),spec=>loadTerritoryAtlas(spec,fetcher));
  }
  if(m.scenario==='showcase'){
-  const countriesData=staticAssets?.countries??(histYears.regionYear!==null?(await fetchHistoricalCountries(histYears.regionYear,fetcher)).data:(await fetchCombatCountries(fetcher)).data);
+  const countriesData=staticAssets?.countries??(await fetchHistoricalCountries(histYears.regionYear,fetcher)).data;
   const targetId=m.pair?.[0]||m.view?.highlightCountry||'China';
   const entry=resolveCountryEntry(countriesData,targetId);
   if(!entry)throw Error(`未找到展示国家: ${targetId}`);
@@ -530,7 +547,7 @@ export async function buildSceneFromBattleScript(script:BattleScript,fetcher=api
    title:m.title,
    trafficRevision:m.trafficRevision,
    landscapeModel:m.landscapeModel??0,
-   historicalYear:histYears.cityYear??histYears.regionYear,
+   historicalYear:histYears.cityYear,
    fieldStrength:script.initialDynamics.fieldStrength,
    temperature:script.initialDynamics.temperature,temperatureMin:script.initialDynamics.temperatureMin,surgeKm:script.initialDynamics.surgeKm,
    skipField:opts?.skipInitialField
@@ -598,6 +615,18 @@ export function expandOrderItems(
   const isCity=Boolean(!isEnc&&order.target);
   const pointXY=order.point?{x:order.point[0],y:order.point[1]}:{x:order.target![0],y:order.target![1]};
   const target=order.target?{x:order.target[0],y:order.target[1]}:undefined;
+  if(isCityAttackOrder(order)){
+   const distance=computeGeographicDistanceMetres(order.point,order.target);
+   const size=cityAttackDistanceScale(distance);
+   const length=Math.hypot(order.target[0]-order.point[0],order.target[1]-order.point[1]);
+   const cell=m&&b&&m.width>1&&m.height>1?Math.max((b[2]-b[0])/(m.width-1),(b[3]-b[1])/(m.height-1)):solverCellMetres*metric;
+   const spread=Math.max(cell*1.25,Math.min(70000,cell*(1.7+6*size),length*.34));
+   return [{...base,kind:'pressure',pointPush:false,encirclePush:false,cityPush:true,untilTarget:true,
+    point:pointXY,target,pressure:order.pressure??80,pressureGroundMetresPerSecond:undefined,
+    sectorMetres:Math.max(1,Math.round(cell*(2+1.1*size)/metric)),
+    cityAttack:{layout:[Math.round(spread*5),Math.round(spread*2)],arrowWidth:2+2.4*size,
+     lateralScale:1+.5*Math.min(1,distance/CITY_ATTACK_FULL_FRONT_METRES),fullFront:distance>=CITY_ATTACK_FULL_FRONT_METRES}}];
+  }
   let speedScale=1,sectorScale=1;
   const hasGrid=Boolean(m?.domain&&b&&m.width>1&&m.height>1&&(typeof frontline?.gridPhi==='function'||m?.phi));
   if(hasGrid&&order.sectorMetres===undefined&&order.pressureGroundMetresPerSecond===undefined){
@@ -630,14 +659,9 @@ export function expandOrderItems(
    ...(target?{target}:{}),
    pressure:phys.pressure,
    ...(sectorMetres!==undefined?{sectorMetres}:{}),
-   // resolveBattleOrders computes the city multiplier and per-frontline local scale for commands emitted by either input.
-   pressureGroundMetresPerSecond:isCity&&order.cityPush?undefined:scaledPressureMps
+   pressureGroundMetresPerSecond:scaledPressureMps
   };
-  if(!isCity||!order.cityPush||!order.cityAttackLayout||!order.point||!order.target)return [item];
-  const distance=computeGeographicDistanceMetres(order.point,order.target);
-  const arrowWidth=2+2.4*cityAttackDistanceScale(distance);
-  const lateralScale=1+.5*Math.min(1,distance/CITY_ATTACK_FULL_FRONT_METRES);
-  return [{...item,untilTarget:true,cityAttack:{layout:order.cityAttackLayout,arrowWidth,lateralScale,fullFront:distance>=CITY_ATTACK_FULL_FRONT_METRES}}];
+  return [item];
  }
  if(order.kind==='attack'||order.kind==='defend'){
   if(!order.from||!order.to)return [];

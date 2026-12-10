@@ -111,6 +111,7 @@ export interface CityAttackPath {
  to:Point;
  start:number;
  coverageMetres?:number;
+ detour?:boolean;
 }
 
 export interface CityAttackBranchProgress {
@@ -286,7 +287,7 @@ export interface GridSnapshot {
   pocketDrives?: SnapshotDrive[];
   nextPocketDriveSeq?: number;
   driveCompletedAt?: number[];
-  cityAttacks?: [driveIndex:number,{ branches:CityAttackBranchProgress[]; retryAt:number; cityReached:boolean }][];
+  cityAttacks?: [driveIndex:number,{ branches:CityAttackBranchProgress[]; retryAt:number }][];
   cityAttackScopes?: [driveIndex:number,cells:Uint8Array][];
   cityAttackHolds?: CityAttackHold[];
   fieldStrength?: number;

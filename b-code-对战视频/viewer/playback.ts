@@ -1,7 +1,7 @@
 import {cityAttackOrder} from '../contracts/director.js';
 import {settlementEnd} from '../contracts/settlement.js';
 import type {BattleCameraKeyframe,BattleDynamicChange,BattleOrderEntry,BattleScript} from '../contracts/battle-script.js';
-import {applyCurrentBattleRules,createEmptyBattleScript,hasBattleOrderFaction,normalizeBattleScript,parseBattleScript,scriptFactions} from '../contracts/battle-script.js';
+import {applyCurrentBattleRules,createEmptyBattleScript,hasBattleOrderFaction,isCityAttackOrder,normalizeBattleScript,parseBattleScript,scriptFactions} from '../contracts/battle-script.js';
 import type {PanelCommand} from '../../b-code-对战宿主/contracts/panel.js';
 import type {ViewSettings} from '../../b-code-对战宿主/contracts/index.js';
 import type {MapState} from '../contracts/battle-types.js';
@@ -106,8 +106,8 @@ export function createBattlePlayback(deps:PlaybackContext){
   await sharedMapReady;await combatLayer.loadDataset(regionYear);
   frontline.pause();arrows.cancel();
   const {scene,model}=await buildSceneFromBattleScript(script);
-  state.regionYear=regionYear??2000;
-  state.regionTimeline=regionYear!==null;
+  state.regionYear=regionYear;
+  state.regionTimeline=regionYear<2000;
   await cities.setHistoricalYear(cityYear);
   state.dataset='europe';state.region='europe';selectLayer('background');updateDataset();
   const participants=scene.participants||[];
@@ -232,7 +232,7 @@ export function createBattlePlayback(deps:PlaybackContext){
    bs.cameras=liveCameras.length?bs.cameras:structuredClone(source.cameras);
    bs.dynamicsChanges=[...structuredClone(source.dynamicsChanges),...bs.dynamicsChanges.filter(d=>!source.dynamicsChanges.some(original=>Math.abs(d.time-original.time)<.05))];
   }else{
-   const cityAttacks=(frontline.scene.scenario.scriptOrders??[]).filter(o=>o.cityAttackLayout&&o.time<=dur+1e-6);
+   const cityAttacks=(frontline.scene.scenario.scriptOrders??[]).filter(o=>isCityAttackOrder(o)&&o.time<=dur+1e-6);
    bs.orders.push(...structuredClone(cityAttacks));
   }
   if(frontline.scene.transitions?.length)bs.transitions=frontline.scene.transitions.filter(tr=>tr.time<=dur+1e-6).map(tr=>({...tr}));

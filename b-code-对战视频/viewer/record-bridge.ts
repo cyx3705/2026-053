@@ -1,6 +1,7 @@
 import {drawTerrainRelief,ensureRenderSurface} from '../../../2026-052-NomosCore/b-code-图引擎/src/render-surface.js';
 import {composeMapLayers} from '../../../2026-052-NomosCore/b-code-图引擎/src/map-compositor.js';
-import {computeExpandedCombatGridBounds,countryCameraBounds,isCombatGridCropped,needsCombatGridExpansion,prepareBattlePocketGeography,rebuildCombatGridForBounds,unionBounds} from './combat-builder.js';
+import {applyCityNameOverride} from '../../../2026-052-NomosCore/b-code-图引擎/src/cities.js';
+import {computeExpandedCombatGridBounds,countryCameraBounds,isCombatGridCropped,isCoastalCityPoint,needsCombatGridExpansion,prepareBattlePocketGeography,rebuildCombatGridForBounds,unionBounds} from './combat-builder.js';
 import {packFloatMembers} from '../../b-code-对战宿主/viewer/live-map-codec.js';
 import {hasHistoricalProvinces,HISTORICAL_ADMIN_FIRST_YEAR} from '../../../2026-052-NomosCore/b-code-图引擎/src/historical-administration.js';
 import {regionTime} from '../../../2026-052-NomosCore/b-code-图引擎/src/region-window.js';
@@ -12,7 +13,7 @@ import { COMBAT_ADMIN_BORDER_COLORS } from './combat-colors.js';
 import {settlementAt} from './arbitration.js';
 import type { BattleArbitrationMark, BattleCameraKeyframe, BattleOrderEntry, BattleScript, BattleTelemetry } from '../contracts/battle-script.js';
 import { settlementEnd, settlementSubject } from '../contracts/settlement.js';
-import { BATTLE_TERRAIN_LAYERS, computeGeographicDistanceMetres, hasModelEventText, resolveTimelineClock, scriptFactions } from '../contracts/battle-script.js';
+import { BATTLE_TERRAIN_LAYERS, computeGeographicDistanceMetres, hasModelEventText, isCityAttackOrder, resolveTimelineClock, scriptFactions } from '../contracts/battle-script.js';
 import { terminatorSunLon } from '../contracts/terminator.js';
 import {
   battleTelemetryCamera,
@@ -26,6 +27,8 @@ import {
   expandOrderItems,
   listCountryDirectory,
   loadStaticBattleAssets,
+  battleCityCatalogYear,
+  battleCityNameOverrides,
   prepareSceneEpochPlans,
   resolveCountryAnchorInAssets,
   syncDynamicCapitals,
@@ -34,7 +37,7 @@ import {
 import { INTRO_DURATION, OUTRO_DURATION, fitBoundsCamera, followCamera, sceneDomainBounds, computeIntroCamera, computeIntroGlobePose, computeOutroCamera, computeIntroVisuals, drawIntroHUD, pointInSceneDomain, type IntroGlobePose } from './record-intro.js';
 import { formatBattleClockDate, frontlineDaysPerSecond } from './hud-clock.js';
 import {createSettledHud,hudGroundScale} from '../../../2026-052-NomosCore/b-code-图引擎/src/map-hud.js';
-import { CITY_ATTACK_FULL_FRONT_METRES, planCityAttack, planSinglePointPincer, resolveTargetCity, type ResolvedTargetCity } from './battle-orders.js';
+import { CITY_ATTACK_FULL_FRONT_METRES, CityTargetOffLand, planCityAttack, planSinglePointPincer, resolveTargetCity, type ResolvedTargetCity } from './battle-orders.js';
 import { EventCameraTimeline } from './event-camera.js';
 import { declarationOutline } from './declaration-camera.js';
 import { approachBattleSubject, battlefieldTransitionMargin, fitBattleCoverage, keepBattleCoverage, resolveOpeningBounds, situationCameraWeight } from './battle-camera.js';
@@ -49,7 +52,7 @@ import type { EpochPlan, FrontlineExportCheckpoint } from './frontline.js';
 import { packExportCheckpoint, unpackExportCheckpoint } from './export-checkpoint.js';
 
 type TimelineStepEvent = {time:number;seq:number}&(
-  {kind:'dyn';dyn:BattleScript['dynamicsChanges'][number]}|{kind:'order';order:BattleOrderEntry}
+  {kind:'dyn';dyn:BattleScript['dynamicsChanges'][number]}|{kind:'order';order:BattleOrderEntry;deferred?:{resolved:number}}
 );
 type SavedEpochGrid=import('./frontline.js').EpochGrid;
 interface RecordCheckpoint {
@@ -743,14 +746,10 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
         refresh ? refresh.then(prepareMap) : prepareMap(),
         state.combatVisible && combatLayer.prepareDetail ? combatLayer.prepareDetail(cam, view, frame, true).catch(() => {}) : undefined,
         state.cities ? (async () => {
-          const histYear = state.regionTimeline && Math.round(state.regionYear ?? 2000) < 2000
-            ? (state.cityTimeline && Math.round(state.cityYear ?? 2000) < 2000 ? Math.round(state.cityYear) : Math.round(state.regionYear))
-            : (state.cityTimeline && Math.round(state.cityYear ?? 2000) < 2000 ? Math.round(state.cityYear) : 2000);
-          await cities.setHistoricalYear(histYear).catch(() => histYear >= 2000 ? cities.setHistoricalYear(null) : Promise.resolve());
+          const histYear = battleCityCatalogYear(state.regionTimeline ? state.regionYear : null, state.cityTimeline ? state.cityYear : null);
+          await cities.setHistoricalYear(histYear);
           await Promise.all([
-            cities.load(),
             cities.prewarmSurface(),
-            cities.prepareGlobal().catch(() => {}),
             cities.prepareMinorFrame?.(cam, view, frame, true).catch(() => {})
           ]);
         })() : undefined,
@@ -838,7 +837,12 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
           if(compiledPlan.appliedOrderIds?.has(next.order.id))continue;
           const items=expandOrderItems(next.order,arrows,frontline);
           if(items.length){
-            try{await frontline.addArrows(items,{atTime:next.time,ignoreCap:true,staged});}catch{}
+            try{
+              const drives=await frontline.addArrows(items,{atTime:next.time,ignoreCap:true,staged});
+              if(next.deferred)next.deferred.resolved=drives.length;
+            }catch(error){
+              if(next.deferred)throw error;
+            }
           }
         }
         frontline.submitDrives(staged);
@@ -850,17 +854,21 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
   async function ensureDirectorMinorCities() {
     const b = frontline.modelData?.bounds ?? frontline.scene?.bounds;
     if (!b || b.length < 4) return;
-    const histYear = typeof cities.historicalYear === 'number' && cities.historicalYear < 2000 ? cities.historicalYear : null;
-    if (histYear !== null && (cities.minorCount ?? 0) <= 0) return;
-    const key = `${histYear ?? 'modern'}:${Math.round(b[0] / 50000)}:${Math.round(b[1] / 50000)}:${Math.round(b[2] / 50000)}:${Math.round(b[3] / 50000)}`;
+    const histYear = cities.historicalYear ?? 2000;
+    if ((cities.minorCount ?? 0) <= 0) {
+      directorMinorCache = null;
+      return;
+    }
+    const key = `${histYear}:${Math.round(b[0] / 50000)}:${Math.round(b[1] / 50000)}:${Math.round(b[2] / 50000)}:${Math.round(b[3] / 50000)}`;
     if (directorMinorCache?.key === key) return;
+    directorMinorCache = null;
     const cx = (b[0] + b[2]) * 0.5, cy = (b[1] + b[3]) * 0.5;
     const { lon, lat } = mercatorToLonLat(cx, cy);
     const radius = Math.max(0.05, Math.min(0.45, Math.hypot(b[2] - b[0], b[3] - b[1]) / (2 * 6378137) * 0.72));
     const q = queryParams({
       kind: 'cities',
       minor: 1,
-      ...(histYear !== null ? { year: histYear } : {}),
+      year: histYear,
       lon,
       lat,
       radius,
@@ -871,15 +879,33 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     const res = await apiFetch('/_engine/vectors/window?' + q).catch(() => null);
     if (!res?.ok) return;
     const payload = await res.json().catch(() => null);
+    if (cities.historicalYear !== histYear) return;
     const rows = Array.isArray(payload?.cities) ? payload.cities.map((c: any) => ({ ...c, minor: true })) : [];
     directorMinorCache = { key, cities: rows };
   }
 
-  const telemetryCities = () => [
+  const baseCityRows = () => [
     ...(cities.data?.cities || []),
     ...(cities.minorData || []),
     ...(directorMinorCache?.cities || []),
   ];
+  function namedCities(rows:any[]){
+    const names=battleCityNameOverrides(frontline.chronicles,frontline.time);
+    return names.length?rows.map(city=>applyCityNameOverride(city,names)):rows;
+  }
+  const telemetryCities=()=>namedCities(baseCityRows());
+  async function lookupCity(name:string){
+    if(!exportLoaded||!frontline.modelData)throw Error('请先开始推演');
+    await ensureDirectorMinorCities();
+    const allCities=namedCities([...baseCityRows(),...(frontline.scene?.cities||[])]);
+    const searchBounds=frontline.scene?.political?.overviewBounds??frontline.modelData.bounds;
+    const target=resolveTargetCity(name,allCities,searchBounds);
+    if(target)return target;
+    const [minX,minY,maxX,maxY]=frontline.modelData.bounds;
+    const sample=allCities.filter(c=>c&&c.x>=minX&&c.x<=maxX&&c.y>=minY&&c.y<=maxY)
+      .slice(0,8).map(c=>c.zhName||c.name).filter(Boolean).join('、');
+    throw Error(`未在当前战区找到城市「${name}」${sample?`（参考：${sample}）`:''}`);
+  }
 
   async function renderSurfaceFrame(time: number, c: FrameConfig, camOverride?: Camera, arbMarks?: BattleArbitrationMark[], renderOpts?: { outroTime?: number; fineGpu?: boolean; showCityAttackArrows?: boolean }): Promise<BattleTelemetry | undefined> {
     const renderCam = camOverride || camera;
@@ -976,13 +1002,24 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
 
   async function planCityAttackAt(target:ResolvedTargetCity,side?:'red'|'blue') {
     const scene=frontline.scene;
+    let allowCoastalSnap=false;
     await maybeExpandActiveGrid([target.x,target.y,target.x,target.y]);
     const readPlan=async()=>{
       if(!scene||scene!==frontline.scene)throw Error('交战场景已改变');
       const model=frontline.modelData;
       const field=await frontline.readSolverField();
       if(scene!==frontline.scene||model!==frontline.modelData||field.length!==model.domain.length)throw Error('交战场景已改变');
-      return planCityAttack(model,index=>field[index],target,frontline.activeFactions(),side);
+      const factions=frontline.activeFactions();
+      try{return planCityAttack(model,index=>field[index],target,factions,side,allowCoastalSnap);}
+      catch(error){
+        if(!(error instanceof CityTargetOffLand)||allowCoastalSnap)throw error;
+        const owner=combatLayer.data&&combatLayer.baseCountryAt(target.x,target.y);
+        if(owner&&!factions.red.includes(owner)&&!factions.blue.includes(owner))throw error;
+        if(!await isCoastalCityPoint([target.x,target.y]))throw error;
+        if(scene!==frontline.scene||model!==frontline.modelData)throw Error('交战场景已改变');
+        allowCoastalSnap=true;
+        return planCityAttack(model,index=>field[index],target,factions,side,true);
+      }
     };
     const plan=await readPlan();
     if(computeGeographicDistanceMetres(plan.point,plan.city.world)>=CITY_ATTACK_FULL_FRONT_METRES&&
@@ -991,7 +1028,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
   }
 
   async function prepareFullCityAttackGrid(order:BattleOrderEntry) {
-    if(order.cityAttackLayout&&order.point&&order.target&&computeGeographicDistanceMetres(order.point,order.target)>=CITY_ATTACK_FULL_FRONT_METRES){
+    if(isCityAttackOrder(order)&&computeGeographicDistanceMetres(order.point,order.target)>=CITY_ATTACK_FULL_FRONT_METRES){
       await maybeExpandActiveGrid(frontline.scene?.political?.overviewBounds);
     }
   }
@@ -1115,7 +1152,27 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     applyFrame(c);
     deps.clearRenderTimer();
     if(step.dynamics)applyDirectorDynamics(step.dynamics);
-    const resolvedCount=step.orders?.length?await stageBattleOrders(step.orders):0;
+    const immediate:BattleOrderEntry[]=[];
+    const deferred:Extract<TimelineStepEvent,{kind:'order'}>[]=[];
+    const plan=compiledPlan;
+    let seq=plan?Math.max(1000,...plan.events.map(event=>event.seq)):1000;
+    for(const order of step.orders??[]){
+      if(plan&&frontline.clockAt(order.time).epochIndex!==frontline.activeEpochIndex){
+        deferred.push({time:order.time,seq:++seq,kind:'order',order,deferred:{resolved:0}});
+      }else immediate.push(order);
+    }
+    const resolvedCount=immediate.length?await stageBattleOrders(immediate):0;
+    if(plan&&deferred.length){
+      // A faction transition replaces the worker grid. Queue these orders on the
+      // timeline so they are resolved after the grid for their own start time is ready.
+      const pending=plan.events.splice(plan.appliedIdx);
+      pending.push(...deferred);
+      pending.sort((a,b)=>a.time-b.time||a.seq-b.seq);
+      plan.events.push(...pending);
+      const orders=deferred.map(event=>event.order);
+      plan.script.orders.push(...orders);
+      (frontline.scene.scenario.scriptOrders??=[]).push(...orders.map(order=>({...order})));
+    }
     if(step.situations?.length)frontline.writeSituation(step.situations);
     if(step.chronicles?.length)frontline.writeChronicle(step.chronicles);
     if(step.camera){
@@ -1185,7 +1242,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     }else if(step.chronicles?.length){
       nextCam=cameraForEvent(time,c,c.camera??compiledPlan?.tracker.current??camera);
     }
-    return {telemetry:await directorKeyframe(time,c,nextCam),resolvedCount};
+    return {telemetry:await directorKeyframe(time,c,nextCam),resolvedCount:resolvedCount+deferred.reduce((count,event)=>count+(event.deferred?.resolved??0),0)};
   }
 
   async function readCheckpoint(url:string){
@@ -1230,12 +1287,9 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     const regHist = typeof compiledPlan?.script.meta.historicalYear === 'number' && Number.isFinite(compiledPlan.script.meta.historicalYear)
       ? Math.round(compiledPlan.script.meta.historicalYear)
       : (state.regionTimeline && Math.round(state.regionYear ?? 2000) < 2000 ? Math.round(state.regionYear) : 2000);
-    const cityHist = regHist < 2000
-      ? (state.cityTimeline && Math.round(state.cityYear ?? 2000) < 2000 ? Math.round(state.cityYear) : regHist)
-      : (state.cityTimeline && Math.round(state.cityYear ?? 2000) < 2000 ? Math.round(state.cityYear) : 2000);
-    await cities.setHistoricalYear(cityHist).catch(() => cityHist >= 2000 ? cities.setHistoricalYear(null) : Promise.resolve());
-    await cities.load();
-    await combatLayer.loadDataset(regHist).catch(() => regHist >= 2000 ? combatLayer.loadDataset(null).catch(() => {}) : undefined);
+    const cityHist = battleCityCatalogYear(regHist, state.cityTimeline ? state.cityYear : null);
+    await cities.setHistoricalYear(cityHist);
+    await combatLayer.loadDataset(regHist);
     if (compiledPlan && combatLayer.data) {
       compiledPlan.openingBounds = await resolveOpeningBounds(compiledPlan.script,
         (x, y) => combatLayer.baseCountryAt(x, y),
@@ -1258,7 +1312,7 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     if(!isShowcase && !isPeacetime)await prepareBattlePocketGeography(model,undefined,{
       countriesData:combatLayer.data,participants:[...factions.red,...factions.blue],
       ...(initSplits?{splitEntities:initSplits}:{}),
-      historicalYear:cityHist??regHist
+      historicalYear:cityHist
     });
     if(regHist!==null&&regHist<2000)model.historicalYear=regHist;
     frontline.loadSession(scene, model, initRegions,Boolean(saved));
@@ -1378,7 +1432,6 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
     const warmFrame=warmGlobe?recGlobe.frame(c.width,c.height,state.globeLighting,state.sunLon):null;
     if(warmFrame&&state.globeLighting==='solar')recordGaze.update(warmFrame,gazeSceneTime(time));
     if(warmSituations){
-      if(state.cities)await cities.prepareGlobal().catch(()=>{});
       composeUnifiedEvents(null,targetCam,{...state,width:c.width,height:c.height,globe:recGlobe,globeFrame:warmFrame},time,time,INTRO_DURATION,frontline.getChronicleEvents(combatLayer.data?.aliases||EMPTY_ALIASES),settlementAt(frontline,time));
     }
     return targetCam;
@@ -1794,23 +1847,10 @@ export function createRecordBridge(deps: RecordBridgeDeps) {
       async issueOrders(orders,c){
         return advanceDirector({to:frontline.time,orders},c);
       },
+      lookupCity,
       async planCityAttack(input){
         if(!exportLoaded||!frontline.modelData)throw Error('Start battle first');
-        let target;
-        if(input.pickedWorld){
-          target={name:input.city,x:input.pickedWorld[0],y:input.pickedWorld[1]};
-        }else{
-          await ensureDirectorMinorCities();
-          const allCities=[...telemetryCities(),...(frontline.scene?.cities||[])];
-          const searchBounds=frontline.scene?.political?.overviewBounds??frontline.modelData.bounds;
-          target=resolveTargetCity(input.city,allCities,searchBounds);
-          if(!target){
-            const [minX,minY,maxX,maxY]=frontline.modelData.bounds;
-            const sample=allCities.filter(c=>c&&c.x>=minX&&c.x<=maxX&&c.y>=minY&&c.y<=maxY)
-              .slice(0,8).map(c=>c.zhName||c.name).filter(Boolean).join('、');
-            throw Error(`未在当前战区找到城市「${input.city}」${sample?`（参考：${sample}）`:''}`);
-          }
-        }
+        const target=input.pickedWorld?{name:input.city,x:input.pickedWorld[0],y:input.pickedWorld[1]}:await lookupCity(input.city);
         return planCityAttackAt(target,input.side);
       },
       async planPincer(input:{point:[number,number];side?:'red'|'blue';pressure?:number;duration?:number}){

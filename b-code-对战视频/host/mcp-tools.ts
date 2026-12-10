@@ -4,7 +4,7 @@ import {battleMcpCommands} from '../contracts/command-bindings.js';
 import {BGM_CATEGORIES,type battleDiplomacyTools,type battleDirectingTools} from './tool-schemas.js';
 import type {BattleTelemetry} from '../contracts/battle-script.js';
 import type {BattleGuidance} from '../../b-code-对战宿主/contracts/index.js';
-import {summarizeTelemetry} from './telemetry-summary.js';
+import {roundFrontCities,summarizeTelemetry} from './telemetry-summary.js';
 import type {BattleToolContext} from './tool-module.js';
 import {pageOf} from '../../b-code-对战宿主/src/mcp-pagination.js';
 
@@ -257,6 +257,9 @@ export const battleToolHandlers:Record<BattleCommand,(args:any,context:BattleToo
   const res=await director.setCapital({...args,includeImage:args?.includeImage===true});
   return politicalResult(res,args?.verbose===true);
  },
+ async nomos_rename_city(args,{director}){
+  return {content:[{type:'text',text:JSON.stringify(await director.renameCity(args))}]};
+ },
  async nomos_merge_countries(args,{director}){
   const res=await director.mergeCountries({...args,includeImage:args?.includeImage===true});
   return politicalResult(res,args?.verbose===true);
@@ -309,7 +312,7 @@ export const battleToolHandlers:Record<BattleCommand,(args:any,context:BattleToo
   const res=await director.attackCities(args||{});
   return{
    content:[
-    {type:'text',text:JSON.stringify({...(args?.verbose&&res.resolvedOrders>0?{orders:res.resolvedOrders}:{}),...summarizeTelemetry(res.telemetry,{orderReceipt:true,compactCommands:args?.verbose!==true})})}
+    {type:'text',text:JSON.stringify(roundFrontCities(res.telemetry))}
    ]
   };
  },
@@ -322,7 +325,7 @@ export const battleToolHandlers:Record<BattleCommand,(args:any,context:BattleToo
   const res=await director.stepOrSeek({...safeArgs,overlay:false,includeImage:false});
   return{
    content:[
-    {type:'text',text:JSON.stringify(summarizeTelemetry(res.telemetry,{compactStep:args?.verbose!==true}))}
+    {type:'text',text:JSON.stringify(roundFrontCities(res.telemetry))}
    ]
   };
  },

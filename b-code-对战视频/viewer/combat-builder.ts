@@ -1,4 +1,4 @@
-import {fetchCombatCountries,fetchHistoricalCountries} from '../../../2026-052-NomosCore/b-code-图引擎/src/country-directory-client.js';
+import {fetchHistoricalCountries} from '../../../2026-052-NomosCore/b-code-图引擎/src/country-directory-client.js';
 import {computeFrontField,type EuropeFrontField} from './front-field.js';
 import {COMBAT_SIDE_TIERS,resolveControlStyleColors} from './combat-colors.js';
 import {NomosFrontModel} from './frontline-model.js';
@@ -48,7 +48,7 @@ async function fetchCombatFootprint(directory:any,country:any,fetcher:typeof api
 }
 
 export {decodeCombatCountriesBinary} from '../../../2026-052-NomosCore/b-code-底座服务/contracts/country-directory.js';
-export {fetchCombatCountries,fetchHistoricalCountries,fetchHistoricalCountryResponse} from '../../../2026-052-NomosCore/b-code-图引擎/src/country-directory-client.js';
+export {fetchHistoricalCountries,fetchHistoricalCountryResponse} from '../../../2026-052-NomosCore/b-code-图引擎/src/country-directory-client.js';
 
 function ringRowHits(rings:number[][][],bounds:number[],h:number){
  const y1=bounds[3],dy=(y1-bounds[1])/(h-1);
@@ -157,6 +157,11 @@ export function resolveCityCapital(
  const query=typeof target==='string'?target.trim():target?.city?.trim();
  const pt=typeof target==='object'&&target&&Array.isArray(target.point)&&target.point.length===2&&target.point.every(Number.isFinite)?target.point:undefined;
  const inside=(x:number,y:number)=>!polys?.length||pointInPolys2D(x,y,polys);
+ if(pt){
+  const point:Point=[Math.round(pt[0]),Math.round(pt[1])];
+  if(!inside(point[0],point[1]))throw Error('目标首都坐标不在该国当前版图范围内');
+  return {name:query||'新都',point};
+ }
  if(query){
   const q=query.toLowerCase();
   const matches=cities.filter(c=>c&&Number.isFinite(c.x)&&Number.isFinite(c.y)&&
@@ -170,11 +175,51 @@ export function resolveCityCapital(
   const label=String(picked.zhName||picked.name||query).trim();
   return{name:label,point:[Math.round(picked.x),Math.round(picked.y)]};
  }
- if(pt){
-  if(!inside(pt[0],pt[1]))throw Error('目标首都坐标不在该国当前版图范围内');
-  return{name:'新都',point:[Math.round(pt[0]),Math.round(pt[1])]};
- }
  throw Error('重定都必须指定有效的城市名或坐标');
+}
+
+const COAST_CITY_SNAP_METRES=3000;
+async function coastSample(point:Point):Promise<{coastDistanceKm:number;landCoverage:number}|null>{
+ const response=await apiFetch('/api/map/sample?'+new URLSearchParams({x:String(point[0]),y:String(point[1])})).catch(()=>null);
+ return response?.ok?response.json().catch(()=>null):null;
+}
+
+export async function isCoastalCityPoint(point:Point){
+ const sample=await coastSample(point);
+ return !!sample&&Number.isFinite(sample.coastDistanceKm)&&Math.abs(sample.coastDistanceKm)*1000<=COAST_CITY_SNAP_METRES;
+}
+
+export async function resolveCoastalCityCapital(
+ polys:Point[][][]|undefined,cities:readonly any[],target:string|{city?:string;point?:Point},
+ foreignBorders:Point[][][][]=[]
+){
+ try{return resolveCityCapital(polys,cities,target);}
+ catch(error){
+  if(!polys?.length)throw error;
+  const name=typeof target==='string'?target.trim():target?.city?.trim();
+  const query=name?.toLowerCase();
+  const explicit=typeof target==='object'?target?.point:undefined;
+  const catalog=explicit?[]:cities.filter(c=>c&&Number.isFinite(c.x)&&Number.isFinite(c.y)
+   &&[c.id,c.name,c.zhName].some(v=>typeof v==='string'&&v.trim().toLowerCase()===query));
+  const candidates=explicit
+   ?[{name,point:explicit}]
+   :catalog.map(c=>({name:c.zhName||c.name||name,point:[c.x,c.y] as Point}));
+  for(const candidate of candidates){
+   const [x,y]=candidate.point;
+   if(foreignBorders.some(borders=>pointInPolys2D(x,y,borders))||!await isCoastalCityPoint(candidate.point))continue;
+   const projectionScale=Math.cosh(y/EARTH_R);
+   for(let radius=250;radius<=COAST_CITY_SNAP_METRES;radius+=250){
+    for(let step=0;step<16;step++){
+     const angle=Math.PI*step/8;
+     const point:Point=[Math.round(x+radius*projectionScale*Math.cos(angle)),Math.round(y+radius*projectionScale*Math.sin(angle))];
+     if(!pointInPolys2D(...point,polys)||foreignBorders.some(borders=>pointInPolys2D(...point,borders)))continue;
+     const land=await coastSample(point);
+     if(land&&land.landCoverage>=0.5)return resolveCityCapital(polys,cities,{city:candidate.name,point});
+    }
+   }
+  }
+  throw error;
+ }
 }
 
 export function resolveSplitTemporaryCapital(
@@ -370,7 +415,7 @@ export async function prepareBattlePocketGeography(model:GridModel,fetcher=apiFe
   registerSplitTemporaryCapitals(model,options?.splitEntities,options?.countryPolygons,options?.borders);
   return;
  }
- const data=options?.countriesData??(options?.historicalYear!=null?(await fetchHistoricalCountries(options.historicalYear,fetcher)).data:(await fetchCombatCountries(fetcher)).data);
+ const data=options?.countriesData??(await fetchHistoricalCountries(options?.historicalYear??2000,fetcher)).data;
  const participants=model.factions?[...model.factions.red,...model.factions.blue]:model.participants;
  const activeParticipants=options?.participants??participants??[];
  const excluded=new Set([...activeParticipants,...(options?.annexedCountries??[])]);

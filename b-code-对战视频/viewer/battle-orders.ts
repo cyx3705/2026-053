@@ -167,7 +167,8 @@ export async function resolveBattleOrders(items:BattleOrderItem[],{
   let resolvedSide=actorSide??item.side;
   const dur=item.duration!==undefined?Math.min(item.duration,remaining):Math.min(item.untilTarget?300:18,remaining);
   if(dur<0.4)continue;
-  const itemStart=Math.max(0,Math.floor((simTime+(item.startOffset||0))/model.dt)*model.dt);
+  const startTick=(simTime+(item.startOffset||0))/model.dt;
+  const itemStart=Math.max(0,(item.cityAttack?Math.ceil(startTick-1e-8):Math.floor(startTick))*model.dt);
   if(isPoint){
    const basePhys=computePointPressurePhysics(item.pressure??(isCity?80:isEnc?75:50),geoCellMetres,solverCellMetres);
    if(basePhys.pressure===0||(item.pressureGroundMetresPerSecond!==undefined&&item.pressureGroundMetresPerSecond<=0)){noPush++;continue;}
@@ -350,6 +351,7 @@ export function resolveFrontlineOrigins(m:GridModel|undefined,getPhi:(index:numb
 
 export interface CityCandidate {
  name?:string;
+ originalName?:string;
  id?:string;
  zhName?:string;
  x?:number;
@@ -361,6 +363,7 @@ export interface CityCandidate {
 
 export interface ResolvedTargetCity {
  name:string;
+ originalName?:string;
  id?:string;
  zhName?:string;
  x:number;
@@ -394,7 +397,7 @@ function collectDedupedCities(cities:CityCandidate[]):ResolvedTargetCity[]{
   const key=`${Math.round(x/1000)}:${Math.round(y/1000)}:${name.toLowerCase()}`;
   const existing=deduped.get(key);
   if(!existing){
-   deduped.set(key,{name,...(c.id?{id:c.id}:{}),...(zhName?{zhName}:{}),x,y,capital:Boolean(c.capital),pop:typeof c.pop==='number'?c.pop:0});
+   deduped.set(key,{name,...(c.originalName?{originalName:c.originalName}:{}),...(c.id?{id:c.id}:{}),...(zhName?{zhName}:{}),x,y,capital:Boolean(c.capital),pop:typeof c.pop==='number'?c.pop:0});
   }else{
    if(!existing.zhName&&zhName)existing.zhName=zhName;
    if(!existing.capital&&c.capital)existing.capital=true;
@@ -417,7 +420,7 @@ export function resolveTargetCity(
  let best:ResolvedTargetCity|null=null;
  let bestScore=-1;
  for(const c of collectDedupedCities(cities)){
-  const labels=[c.name,c.zhName,c.id].filter((v):v is string=>Boolean(v));
+  const labels=[c.name,c.zhName,c.id,c.originalName].filter((v):v is string=>Boolean(v));
   let matchTier=0;
   for(const lbl of labels){
    const lNorm=lbl.toLowerCase();
@@ -439,28 +442,48 @@ export function cityAttackDistanceScale(distanceMetres:number){
  return Math.min(1,distanceMetres/220000);
 }
 
+export class CityTargetOffLand extends Error{}
+
 export function planCityAttack(
  model:GridModel,
  getPhi:(index:number)=>number,
  target:ResolvedTargetCity,
  factions:WarFactions,
- side?:'red'|'blue'
+ side?:'red'|'blue',
+ allowCoastalSnap=false
 ):CityAttackPlan{
- const {bounds:b,width:w,height:h,domain:dom}=model;
+ const {bounds:b,width:w,height:h,domain:dom,sea}=model;
  const dx=(b[2]-b[0])/(w-1),dy=(b[3]-b[1])/(h-1);
  const cityLabel=target.zhName||target.name;
  if(target.x<b[0]||target.x>b[2]||target.y<b[1]||target.y>b[3]){
   throw Error(`目标城市「${cityLabel}」不在当前交战区范围内`);
  }
  const tgx=Math.round((target.x-b[0])/dx),tgy=Math.round((b[3]-target.y)/dy);
- const targetIndex=tgy*w+tgx;
+ let targetIndex=tgy*w+tgx;
+ let targetPt:Point=[Math.round(target.x),Math.round(target.y)];
+ if(!dom[targetIndex]||sea?.[targetIndex]){
+  if(!allowCoastalSnap)throw new CityTargetOffLand(`目标城市「${cityLabel}」不在当前交战陆地上`);
+  let closest=Infinity;
+  for(let gy=Math.max(0,tgy-2);gy<=Math.min(h-1,tgy+2);gy++){
+   for(let gx=Math.max(0,tgx-2);gx<=Math.min(w-1,tgx+2);gx++){
+    const index=gy*w+gx;
+    if(!dom[index]||sea?.[index])continue;
+    const x=b[0]+gx*dx,y=b[3]-gy*dy;
+    const gap=Math.hypot(x-target.x,y-target.y);
+    if(gap>=closest)continue;
+    closest=gap;
+    targetIndex=index;
+    targetPt=[Math.round(x),Math.round(y)];
+   }
+  }
+  if(!Number.isFinite(closest))throw new CityTargetOffLand(`目标城市「${cityLabel}」附近没有交战陆地`);
+ }
  const targetIsRed=getPhi(targetIndex)<0;
  const attackerSide=targetIsRed?'blue':'red';
  if(side&&side!==attackerSide)throw Error(`目标城市「${cityLabel}」已在本方控制区内`);
  const actor=factions[attackerSide][0];
  if(!actor)throw Error('进攻城市需要有效的交战阵营');
 
- const targetPt:Point=[Math.round(target.x),Math.round(target.y)];
  const enemy=(i:number)=>dom[i]&&(getPhi(i)<0)===targetIsRed;
  const pointAt=(gx:number,gy:number):Point=>[
   Math.max(Math.ceil(b[0]),Math.min(Math.floor(b[2]),Math.round(b[0]+gx*dx))),
@@ -482,15 +505,9 @@ export function planCityAttack(
  if(!nearest)throw Error(`未能定位朝向「${cityLabel}」的有效战线`);
 
  const {point}=nearest;
- const length=Math.hypot(targetPt[0]-point[0],targetPt[1]-point[1]);
- const cell=Math.max(dx,dy);
- const size=cityAttackDistanceScale(nearest.distance);
- const spread=Math.max(cell*1.25,Math.min(70000,cell*(1.7+6*size),length*.34));
- const sectorMetres=Math.max(1,Math.round(cell*(2+1.1*size)/model.metric));
  return {
   city:{name:target.name,...(target.zhName?{zhName:target.zhName}:{}),world:targetPt},
-  side:attackerSide,actor,point,sectorMetres,
-  cityAttackLayout:[Math.round(spread*5),Math.round(spread*2)],
+  side:attackerSide,actor,point,
  };
 }
 

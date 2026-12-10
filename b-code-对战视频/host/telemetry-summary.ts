@@ -19,9 +19,19 @@ function summarizeCitiesByFrontDistance(t:BattleTelemetry){
    .slice(0,15)
    .map(c=>({city:c.name,...(c.zhName?{zh:c.zhName}:{}),...(c.capital?{tier:'capital' as const}:c.provincial?{tier:'provincial' as const}:{tier:'major' as const})}));
  }
+ return selectFrontCities(t,false).map(c=>({
+  city:c.name,...(c.zhName?{zh:c.zhName}:{}),side:c.owner===t.participants[0]?'red':'blue',
+  km:c.frontDistanceKm!,tier:c.capital?'capital':c.provincial?'provincial':c.minor?'minor':'major'
+ }));
+}
+
+function selectFrontCities(t:BattleTelemetry,nearOnly:boolean){
+ const raw=t.cities??[];
+ if(!raw.length||t.participants.length<2)return [];
  const b=t.sceneBounds;
  const theaterKm=computeGeographicDistanceMetres([b[0],b[1]],[b[2],b[3]])/1000;
- const nearKm=Math.round(Math.max(60,Math.min(180,theaterKm*0.16)));
+ const nearKm=Math.round(Math.max(60,Math.min(180,theaterKm*0.16))*(nearOnly?1.5:1));
+ const majorLimit=nearOnly?16:8,minorLimit=nearOnly?12:6;
  const redId=t.participants[0],blueId=t.participants[1];
  const eligible=raw
   .filter(c=>c.owner!=='Neutral'&&c.frontDistanceKm!==undefined)
@@ -47,14 +57,15 @@ function summarizeCitiesByFrontDistance(t:BattleTelemetry){
  for(const c of deduped){
   if(c.frontDistanceKm!>nearKm)continue;
   if(!c.minor){
-   if(c.owner===redId&&nearMajorRed.length<8)nearMajorRed.push(c);
-   else if(c.owner===blueId&&nearMajorBlue.length<8)nearMajorBlue.push(c);
+   if(c.owner===redId&&nearMajorRed.length<majorLimit)nearMajorRed.push(c);
+   else if(c.owner===blueId&&nearMajorBlue.length<majorLimit)nearMajorBlue.push(c);
   }else{
-   if(c.owner===redId&&nearMinorRed.length<6)nearMinorRed.push(c);
-   else if(c.owner===blueId&&nearMinorBlue.length<6)nearMinorBlue.push(c);
+   if(c.owner===redId&&nearMinorRed.length<minorLimit)nearMinorRed.push(c);
+   else if(c.owner===blueId&&nearMinorBlue.length<minorLimit)nearMinorBlue.push(c);
   }
  }
  const near=[...nearMajorRed,...nearMajorBlue,...nearMinorRed,...nearMinorBlue].sort((a,b0)=>a.frontDistanceKm!-b0.frontDistanceKm!);
+ if(nearOnly)return near;
  const picked=new Set(near);
  const farMajor=deduped
   .filter(c=>!picked.has(c)&&c.frontDistanceKm!>nearKm&&!c.minor)
@@ -64,17 +75,18 @@ function summarizeCitiesByFrontDistance(t:BattleTelemetry){
    return a.frontDistanceKm!-b0.frontDistanceKm!;
   })
   .slice(0,FAR_MAJOR_TOTAL);
- const combined=[...near,...farMajor].sort((a,b0)=>a.frontDistanceKm!-b0.frontDistanceKm!);
- return combined.map(c=>({
-  city:c.name,
-  ...(c.zhName?{zh:c.zhName}:{}),
-  side:(c.owner===redId?'red':'blue') as 'red'|'blue',
-  km:c.frontDistanceKm!,
-  tier:(c.capital?'capital':c.provincial?'provincial':c.minor?'minor':'major') as 'capital'|'provincial'|'major'|'minor'
- }));
+ return [...near,...farMajor].sort((a,b0)=>a.frontDistanceKm!-b0.frontDistanceKm!);
 }
 
-export function summarizeTelemetry(t:BattleTelemetry,opts?:{includeCities?:number;includeAnchorLocations?:boolean;compactStep?:boolean;compactCommands?:boolean;orderReceipt?:boolean}){
+export function roundFrontCities(t:BattleTelemetry){
+ const sides:Record<'red'|'blue',{city:string;km:number}[]>={red:[],blue:[]};
+ for(const c of selectFrontCities(t,true)){
+  sides[c.owner===t.participants[0]?'red':'blue'].push({city:c.name,km:Math.round(c.frontDistanceKm!)});
+ }
+ return sides;
+}
+
+export function summarizeTelemetry(t:BattleTelemetry,opts?:{compactStep?:boolean}){
  const dRed=t.momentum&&t.momentum.elapsedStepSeconds>0?{dRed:t.momentum.redDeltaPct}:{};
  const active=()=>t.activeEvents.map(e=>({id:e.id,text:e.text,rem:Number(e.remainingSeconds.toFixed(1))}));
  const doneList=t.recentlyCompletedEvents
@@ -84,7 +96,7 @@ export function summarizeTelemetry(t:BattleTelemetry,opts?:{includeCities?:numbe
  const allCaptured=t.capturedCities?.length
   ?t.capturedCities.map(c=>`${c.zhName||c.name}:${c.from}->${c.to}`)
   :undefined;
- const limit=opts?.orderReceipt&&!opts.compactCommands?Infinity:opts?.compactStep||opts?.compactCommands?3:MAX_CAPTURED_SUMMARY;
+ const limit=opts?.compactStep?3:MAX_CAPTURED_SUMMARY;
  const captured=allCaptured?.slice(0,limit);
  const capturedMore=allCaptured&&allCaptured.length>limit?allCaptured.length-limit:undefined;
  const warn=t.concurrency.status==='zero_gap'
@@ -97,23 +109,12 @@ export function summarizeTelemetry(t:BattleTelemetry,opts?:{includeCities?:numbe
   ...(capturedMore?{capturedMore}:{}),
   ...(warn?{warn}:{})
  };
- const cities=opts?.includeCities===0?undefined:summarizeCitiesByFrontDistance(t);
- if(opts?.orderReceipt&&opts.compactCommands)return {
-  t:t.time,red:t.shares.red,blue:t.shares.blue,...dRed,
-  ...(done?{done}:{}),
-  ...changes,
-  ...(cities?.length?{cities}:{}),
-  active:active()
- };
+ const cities=summarizeCitiesByFrontDistance(t);
  if(opts?.compactStep)return {
   t:t.time,red:t.shares.red,blue:t.shares.blue,activeCount:t.activeEvents.length,
   ...(done?{done:done.slice(0,limit)}:{}),
   ...(done&&done.length>limit?{doneMore:done.length-limit}:{}),
   ...changes,
-  ...(cities?.length?{cities}:{})
- };
- if(opts?.compactCommands&&!opts.orderReceipt)return {
-  t:t.time,red:t.shares.red,blue:t.shares.blue,...dRed,active:active(),...changes,
   ...(cities?.length?{cities}:{})
  };
  return{

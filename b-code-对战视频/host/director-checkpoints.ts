@@ -33,7 +33,7 @@ interface CheckpointIndexFile {
 
 const MAX_CHECKPOINT_ENTRIES=48;
 const MAX_CHECKPOINT_BYTES=768*1024*1024;
-const EPOCH_GRID_VERSION=11;
+const EPOCH_GRID_VERSION=16;
 function compatibleGrid(entry:DirectorCheckpointEntry){
  // Spatial control checkpoints preserve classifications and timer order.
  return entry.epochGridVersion===EPOCH_GRID_VERSION;
